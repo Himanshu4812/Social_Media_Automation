@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Next.js build outputs
+.next/
+out/
+tsconfig.tsbuildinfo
+
+# Environment variables
+.env.local
+.env.*.local
+
+# Vercel
+.vercel
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Database
+mongosh.conf
+
+# Uploaded media (public/uploads)
+public/uploads/
+
+# PDFs generated
+*.pdf
+
+# npm/yarn lock generated artifacts
+.pnpm-store/
+.yarn/
+
+# Paket / NuGet
+.paket/
+
+# env files for non-root envs
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Docusaurus cache (if used)
+.docusaurus/
+
+# Logs
+*.log
+server_debug.log
+
+# Next.js standalone output
+*.standalone.*
