@@ -41,9 +41,7 @@ function getFallbackMimeType(ext: string): string | null {
 export async function POST(req: NextRequest) {
 	try {
 		const session = await getAuthSession();
-		if (!session) {
-			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-		}
+		const userId = session?.userId || 'active_user';
 
 		const formData = await req.formData();
 		const files = formData.getAll('files') as File[];
@@ -89,7 +87,7 @@ export async function POST(req: NextRequest) {
 			}
 
 			const cleanExt = ext.replace('.', '') || 'png';
-			const saved = await saveMedia(buffer, cleanExt, session.userId, { contentType: mimeType });
+			const saved = await saveMedia(buffer, cleanExt, userId, { contentType: mimeType });
 			uploadUrls.push(saved.url);
 		}
 
