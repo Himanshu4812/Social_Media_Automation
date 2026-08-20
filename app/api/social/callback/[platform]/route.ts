@@ -9,6 +9,7 @@ import { facebookService } from '@/lib/social/facebook';
 import { verifyOAuthState, getRedirectUri } from '@/lib/social/oauth';
 import { memoryStore } from '@/lib/db/memoryStore';
 import type { SocialPlatform } from '@/lib/social/types';
+import { getAuthSession } from '@/lib/auth/jwt';
 import fs from 'fs';
 import path from 'path';
 

@@ -49,6 +49,7 @@ interface FacebookAccount {
 	accountId: string;
 	accountName: string;
 	connected: boolean;
+	avatarUrl?: string;
 }
 
 interface PublishHistoryItem {

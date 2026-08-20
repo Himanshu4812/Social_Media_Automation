@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
 
 		const buffer = Buffer.from(await response.arrayBuffer());
 
-		const saved = await saveMedia(buffer, 'png', session.userId, { contentType: 'image/png' });
+		const saved = await saveMedia(buffer, 'png', userId, { contentType: 'image/png' });
 
 		const reqHost = req.headers.get('host') || 'localhost:3000';
 		const isLocal = reqHost.includes('localhost') || reqHost.includes('127.0.0.1');
