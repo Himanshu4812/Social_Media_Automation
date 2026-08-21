@@ -6,7 +6,6 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
 	Plus,
 	Home,
-	PenSquare,
 	Settings,
 	CalendarDays,
 	Youtube,
@@ -113,7 +112,8 @@ export function AppSidebar() {
 		}
 	};
 
-	const { accounts: connectedAccounts } = useSocialAccounts();
+	const { accounts: rawAccounts } = useSocialAccounts();
+	const connectedAccounts = rawAccounts.filter((acc) => acc.platform !== 'x' && acc.platform !== 'twitter');
 
 	const toggleChannelExpanded = (key: string) => {
 		setExpandedChannels((prev) => ({
@@ -179,7 +179,6 @@ export function AppSidebar() {
 
 	const navItems = [
 		{ name: 'Home', href: '/dashboard', icon: Home },
-		{ name: 'Create', href: '/dashboard/create', icon: PenSquare },
 		{ name: 'Publish', href: '/dashboard/publish', icon: CalendarDays },
 	];
 
@@ -203,11 +202,6 @@ export function AppSidebar() {
 					<div className="flex items-center space-x-2">
 						<BrandLogo size={24} showText={false} />
 						<span className="font-semibold text-xl text-slate-900 tracking-tight">Studio</span>
-					</div>
-				)}
-				{!isCollapsed && (
-					<div className="w-7 h-7 rounded-full border border-violet-200 bg-violet-50 flex items-center justify-center text-violet-600 hover:bg-violet-100 cursor-pointer transition-colors">
-						<span className="text-[10px] font-bold">1</span>
 					</div>
 				)}
 			</SidebarHeader>
@@ -261,14 +255,6 @@ export function AppSidebar() {
 					{!isCollapsed && (
 						<div className="px-5 mb-2 flex items-center justify-between group cursor-pointer">
 							<span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">Channels</span>
-							<div className="flex space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
-								<button className="p-1 rounded-md text-slate-400 hover:text-violet-600 hover:bg-violet-50">
-									<Settings className="w-3.5 h-3.5" />
-								</button>
-								<button className="p-1 rounded-md text-slate-400 hover:text-violet-600 hover:bg-violet-50">
-									<Plus className="w-3.5 h-3.5" />
-								</button>
-							</div>
 						</div>
 					)}
 
@@ -276,7 +262,7 @@ export function AppSidebar() {
 						!isCollapsed && (
 							<div className="px-3 mb-4">
 								<Link
-									href="/dashboard"
+									href="/dashboard/create"
 									className="flex items-center justify-center p-3 border border-dashed border-slate-200 rounded-xl text-xs font-semibold text-slate-400 hover:text-violet-600 hover:border-violet-300 hover:bg-violet-50/20 transition-all"
 								>
 									<span>+ Connect Channel</span>
@@ -430,10 +416,13 @@ export function AppSidebar() {
 				{!isCollapsed && (
 					<div className="px-6 py-4 border-t border-slate-100">
 						<div className="flex items-center justify-between mb-2">
-							<span className="text-xs font-medium text-slate-500">1 of 3 connected</span>
+							<span className="text-xs font-medium text-slate-500">{connectedAccounts.length} of 4 connected</span>
 						</div>
 						<div className="flex space-x-1 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-							<div className="h-full w-1/3 bg-violet-500 rounded-full"></div>
+							<div
+								className="h-full bg-violet-500 rounded-full transition-all duration-300"
+								style={{ width: `${Math.min(100, (connectedAccounts.length / 4) * 100)}%` }}
+							></div>
 						</div>
 					</div>
 				)}

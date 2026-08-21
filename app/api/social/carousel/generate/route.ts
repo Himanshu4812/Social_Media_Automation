@@ -5,6 +5,7 @@ import { getAuthSession } from '@/lib/auth/jwt';
 import { memoryStore } from '@/lib/db/memoryStore';
 import { CAROUSEL_LENGTHS, type CarouselLength } from '@/lib/social/carousel';
 import { createJob } from '@/lib/jobs/registry';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +14,11 @@ export async function POST(req: NextRequest) {
 		const session = await getAuthSession();
 		if (!session) {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`carousel:${session.userId}`, 20, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
 		}
 
 		const { topic, length } = await req.json();

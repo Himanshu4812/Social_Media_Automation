@@ -38,6 +38,7 @@ import {
 import { GlassCard } from '@/components/ui/GlassCard';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface YouTubeAccount {
 	accountId: string;
@@ -384,6 +385,7 @@ export default function YouTubeStudioPage() {
 						connected: true,
 					});
 					showToast('Connected in Demo Mode! (Client credentials not configured)');
+					notifyAccountsChanged();
 				} else {
 					showToast(data.error || 'Failed to start connection.');
 				}
@@ -406,6 +408,7 @@ export default function YouTubeStudioPage() {
 			if (res.ok) {
 				setConnectedAccount(null);
 				showToast('YouTube channel disconnected.');
+				notifyAccountsChanged();
 			} else {
 				showToast('Failed to disconnect.');
 			}

@@ -3,6 +3,7 @@ import { dbConnect } from '@/lib/db/mongoose';
 import { BrandProfile } from '@/models/BrandProfile';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { memoryStore } from '@/lib/db/memoryStore';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +12,11 @@ export async function POST(req: NextRequest) {
 		const session = await getAuthSession();
 		if (!session) {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`generate:${session.userId}`, 20, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
 		}
 
 		const { topic, platform, count, includeBrand, systemPrompt: customSystemPrompt } = await req.json();
@@ -47,10 +53,12 @@ export async function POST(req: NextRequest) {
 		const socialHandle = brand?.socialHandle || '';
 
 		const platformGuidelines = {
-			facebook: `Conversational, engaging, community-first storytelling tone with clear formatting, line breaks, strong hook, relevant emojis, and an interactive question or call to action. Keep under 180 words. ${
-				slogan ? `Naturally integrate the brand slogan "${slogan}".` : ''
+			facebook: `Engaging, community-focused, and relatable conversational tone. Start with an intriguing opening line. Use structured line breaks for easy reading. Include 2-3 relevant hashtags at the end.${
+				slogan ? ` Integrate the brand tagline "${slogan}".` : ''
 			} ${
-				cta ? `At the end, append a Call to Action: "${cta}".` : ''
+				cta ? ` Append call to action: "${cta}".` : ''
+			} ${
+				socialHandle ? ` Tag: ${socialHandle}.` : ''
 			}`,
 			instagram: `Vibrant, engaging, visual-first creative tone. Start with a bold, emotive statement. Use generous line breaks. Include 3-5 high-value hashtags. Keep under 150 words. ${
 				slogan ? `Naturally integrate the brand slogan "${slogan}" in the text.` : ''
@@ -81,10 +89,10 @@ export async function POST(req: NextRequest) {
 			openRouterApiKey = '';
 		}
 
-		let openRouterModel = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash';
+		let openRouterModel = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct';
 
 		if (openRouterModel === 'openrouter/free' || openRouterModel === 'openrouter/auto') {
-			openRouterModel = 'google/gemini-2.5-flash';
+			openRouterModel = 'meta-llama/llama-3.3-70b-instruct';
 		}
 
 		if (openRouterApiKey && !openRouterApiKey.includes('mock-openrouter-key')) {
@@ -103,7 +111,7 @@ GUIDELINES: ${platformGuidelines}
 
 Generate ${countNum} distinct, compelling post variations.${
 					isPlainOutput 
-						? ' Respond in plain text format directly. Do not wrap in quotes or code blocks.' 
+						? ' Respond in plain text format directly. Do not wrap in a JSON array or code block.' 
 						: ' Format output strictly as JSON array of strings: ["Variation 1...", "Variation 2...", "Variation 3..."] without markdown ticks.'
 				}`;
 
@@ -128,65 +136,48 @@ Generate ${countNum} distinct, compelling post variations.${
 
 				if (openRouterRes.ok) {
 					const data = await openRouterRes.json();
-					let rawContent = data.choices?.[0]?.message?.content?.trim() || '';
-					rawContent = rawContent.replace(/^["']|["']$/g, '').trim();
-
-					const hashtags = (rawContent.match(/#\w+/g) || []).map((t: string) => t.replace('#', ''));
-
+					const rawContent = data.choices?.[0]?.message?.content?.trim() || '';
 					try {
 						const cleaned = rawContent.replace(/```json\n?|\n?```/g, '').trim();
 						const parsed = JSON.parse(cleaned);
 						if (Array.isArray(parsed) && parsed.length >= countNum) {
-							return NextResponse.json({
-								variations: parsed.slice(0, countNum),
-								generatedText: parsed[0],
-								caption: parsed[0],
-								hashtags
-							});
+							return NextResponse.json({ variations: parsed.slice(0, countNum), generatedText: parsed[0], caption: parsed[0] });
 						}
 					} catch (e) {
 						if (rawContent) {
 							if (platform.toLowerCase() === 'youtube' || countNum === 1) {
-								return NextResponse.json({
-									variations: [rawContent],
-									generatedText: rawContent,
-									caption: rawContent,
-									hashtags
-								});
+								return NextResponse.json({ variations: [rawContent], generatedText: rawContent, caption: rawContent });
 							}
 							const splits = rawContent.split(/\n\s*\n/).filter(Boolean);
 							if (splits.length >= countNum) {
-								return NextResponse.json({
-									variations: splits.slice(0, countNum),
-									generatedText: splits[0],
-									caption: splits[0],
-									hashtags
-								});
+								return NextResponse.json({ variations: splits.slice(0, countNum), generatedText: splits[0], caption: splits[0] });
 							}
 						}
 					}
+				} else {
+					const errBody = await openRouterRes.text();
+					console.error('[OpenRouter API Error]', openRouterRes.status, errBody);
 				}
 			} catch (llmErr) {
-				console.warn('OpenRouter fetch failed:', llmErr);
+				console.error('[OpenRouter fetch failed]:', llmErr);
 			}
 		}
 
 		// Fallback variations generator
 		if (platform.toLowerCase() === 'youtube') {
+			// Extract a clean topic from the prompt to avoid matching raw commands
 			const cleanTopic = topic.match(/"([^"]+)"/)?.[1] || topic.slice(0, 50);
 			const rawContent = `TITLE: Live YouTube SEO Title for: ${cleanTopic} 🚀\nDESCRIPTION: Explore high-conversion content details and execution strategies about ${cleanTopic} inside this video.\nTAGS: youtube, ${cleanTopic.toLowerCase().replace(/\s+/g, '')}, marketing, design`;
-			return NextResponse.json({ variations: [rawContent], generatedText: rawContent, caption: rawContent, hashtags: ['youtube', 'marketing'] });
+			return NextResponse.json({ variations: [rawContent], generatedText: rawContent, caption: rawContent });
 		}
 
-		const fallbackText = `At ${companyName}, we believe great products are born from relentless execution and deep empathy for users.\n\nKey takeaways on ${topic}:\n1. Execution speed beats perfection.\n2. Standardize core architecture early.\n3. Keep user feedback in the loop.`;
-		const hashtags = ['Innovation', 'Leadership', 'Growth'];
+		const variations = [
+			`At ${companyName}, we believe great products are born from ruthless prioritization and deep empathy for users.\n\nKey takeaways from our ${topic} strategy:\n1. Execution speed beats perfection.\n2. Standardize core architecture early.\n3. Keep user feedback in the loop.`,
+			`We are officially announcing our latest roadmap update around ${topic}. 🚀\n\nOur team is working to standardize database adapters, add validation middleware, and streamline integrations. Stay tuned!`,
+			`3 tips to accelerate your ${topic} workflow:\n• Define concrete specs before writing code.\n• Run localized automation test scripts before merging.\n• Build custom mocks for third-party APIs.`,
+		];
 
-		return NextResponse.json({
-			variations: [fallbackText],
-			generatedText: fallbackText,
-			caption: fallbackText,
-			hashtags
-		});
+		return NextResponse.json({ variations: variations.slice(0, countNum), generatedText: variations[0], caption: variations[0] });
 	} catch (error) {
 		console.error('Error generating content:', error);
 		return NextResponse.json({ error: 'Failed to generate content.' }, { status: 500 });

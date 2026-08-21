@@ -58,7 +58,6 @@ export function useSocialInsights(platform: string, since?: Date, until?: Date):
 			const params = new URLSearchParams();
 			if (sinceStr) params.set('since', sinceStr);
 			if (untilStr) params.set('until', untilStr);
-			if (isRefresh) params.set('refresh', 'true');
 
 			const basePath =
 				platform === 'instagram' ? '/api/social/instagram/insights' :

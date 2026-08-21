@@ -35,28 +35,6 @@ export async function POST(req: NextRequest) {
 			return NextResponse.json({ error: 'Invalid platform.' }, { status: 400 });
 		}
 
-		if (body.demo || body.accountName) {
-			const accName = body.accountName || 'shuiwinalways';
-			memoryStore.upsertSocialAccount(session.userId, platform, accName);
-			try {
-				const { dbConnect } = await import('@/lib/db/mongoose');
-				const { SocialAccount } = await import('@/models/SocialAccount');
-				await dbConnect();
-				await SocialAccount.findOneAndUpdate(
-					{ userId: session.userId, platform },
-					{ accountId: `${accName}_id`, accountName: accName, accessToken: 'demo_token', isConnected: true },
-					{ upsert: true, new: true }
-				);
-			} catch (dbErr) {
-				console.warn('[connect] MongoDB demo account save warning:', dbErr);
-			}
-			return NextResponse.json({
-				url: `${returnTo}?connected=${platform}&demo=true`,
-				demo: true,
-				accountName: accName,
-			});
-		}
-
 		try {
 			assertPlatformConfigured(platform);
 		} catch (configErr) {

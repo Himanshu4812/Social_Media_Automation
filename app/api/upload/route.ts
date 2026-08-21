@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { saveMedia } from '@/lib/files/mediaStore';
+import { sniffMediaMime } from '@/lib/security/media';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,32 +18,20 @@ const ALLOWED_MIME_TYPES = new Set([
 	'video/quicktime',
 	'video/webm',
 	'video/x-matroska',
-	'video/avi',
-	'video/msvideo',
 	'video/x-msvideo',
 ]);
-
-// Helper to resolve MIME type from extension if browser sends empty type
-function getFallbackMimeType(ext: string): string | null {
-	switch (ext) {
-		case '.mp4': return 'video/mp4';
-		case '.mov': return 'video/quicktime';
-		case '.webm': return 'video/webm';
-		case '.mkv': return 'video/x-matroska';
-		case '.avi': return 'video/x-msvideo';
-		case '.png': return 'image/png';
-		case '.jpg':
-		case '.jpeg': return 'image/jpeg';
-		case '.webp': return 'image/webp';
-		case '.gif': return 'image/gif';
-		default: return null;
-	}
-}
 
 export async function POST(req: NextRequest) {
 	try {
 		const session = await getAuthSession();
-		const userId = session?.userId || 'active_user';
+		if (!session) {
+			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`upload:${session.userId}`, 30, 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Too many uploads. Please try again later.' }, { status: 429 });
+		}
 
 		const formData = await req.formData();
 		const files = formData.getAll('files') as File[];
@@ -65,29 +55,34 @@ export async function POST(req: NextRequest) {
 			const originalName = file.name || 'file';
 			const ext = (path.extname(originalName) || '').toLowerCase();
 
-			// Extension check
+			// Extension + MIME type validation
+			const mimeType = (file.type || '').toLowerCase();
 			if (!ALLOWED_EXTENSIONS.has(ext)) {
 				return NextResponse.json(
-					{ error: `File extension "${ext}" is not supported.` },
+					{ error: `File "${originalName}" has a disallowed file type.` },
 					{ status: 400 }
 				);
 			}
-
-			// Extension + MIME type validation
-			let mimeType = (file.type || '').toLowerCase();
-			if (!mimeType) {
-				mimeType = getFallbackMimeType(ext) || '';
-			}
-
 			if (!ALLOWED_MIME_TYPES.has(mimeType)) {
 				return NextResponse.json(
-					{ error: `MIME type "${mimeType}" is not supported for uploads.` },
+					{ error: `File "${originalName}" has a disallowed MIME type.` },
 					{ status: 400 }
 				);
 			}
 
-			const cleanExt = ext.replace('.', '') || 'png';
-			const saved = await saveMedia(buffer, cleanExt, userId, { contentType: mimeType });
+			// Magic-byte verification: the file content must actually match its declared type
+			const sniffedMime = sniffMediaMime(buffer);
+			const declaredCategory = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('video/') ? 'video' : '';
+			const sniffedCategory = sniffedMime ? (sniffedMime.startsWith('image/') ? 'image' : 'video') : '';
+			if (!sniffedMime || sniffedCategory !== declaredCategory) {
+				return NextResponse.json(
+					{ error: `File "${originalName}" content does not match its declared type.` },
+					{ status: 400 }
+				);
+			}
+
+			const cleanExt = (sniffedMime.split('/')[1] === 'jpeg' ? 'jpg' : sniffedMime.split('/')[1]) || 'png';
+			const saved = await saveMedia(buffer, cleanExt, session.userId, { contentType: sniffedMime });
 			uploadUrls.push(saved.url);
 		}
 

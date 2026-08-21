@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'crypto';
 import { dbConnect } from '@/lib/db/mongoose';
 import { User } from '@/models/User';
 import { memoryStore } from '@/lib/db/memoryStore';
+import { checkRateLimit, clientIp } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,6 +21,12 @@ export async function POST(req: NextRequest) {
 		}
 
 		const cleanEmail = email.toLowerCase().trim();
+
+		const ipRate = checkRateLimit(`forgot:ip:${clientIp(req)}`, 5, 60 * 60 * 1000);
+		const emailRate = checkRateLimit(`forgot:email:${cleanEmail}`, 3, 60 * 60 * 1000);
+		if (!ipRate.ok || !emailRate.ok) {
+			return NextResponse.json({ error: 'Too many reset requests. Please try again later.' }, { status: 429 });
+		}
 
 		// Always return the same message regardless of whether the user exists
 		// (prevents account enumeration).

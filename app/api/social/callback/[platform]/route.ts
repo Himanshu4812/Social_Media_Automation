@@ -9,7 +9,6 @@ import { facebookService } from '@/lib/social/facebook';
 import { verifyOAuthState, getRedirectUri } from '@/lib/social/oauth';
 import { memoryStore } from '@/lib/db/memoryStore';
 import type { SocialPlatform } from '@/lib/social/types';
-import { getAuthSession } from '@/lib/auth/jwt';
 import fs from 'fs';
 import path from 'path';
 
@@ -39,25 +38,14 @@ export async function GET(req: NextRequest) {
 		const stateParam = params.get('state');
 		const error = params.get('error');
 
-		if (error || !code) {
-			console.warn('OAuth callback error:', error || 'missing code');
+		if (error || !code || !stateParam) {
+			console.warn('OAuth callback error:', error || 'missing code/state');
 			return redirectWithError(req, error ? `Authorization failed: ${error}` : 'Invalid OAuth callback.');
 		}
 
-		let pending = stateParam ? verifyOAuthState(stateParam) : null;
+		const pending = verifyOAuthState(stateParam);
 		if (!pending) {
-			// Fallback to active logged-in user session
-			const authSession = await getAuthSession();
-			if (authSession) {
-				const pathPlatform = (req.nextUrl.pathname.split('/').pop() || 'instagram') as SocialPlatform;
-				pending = {
-					userId: authSession.userId,
-					platform: (pathPlatform in SERVICE_MAP) ? pathPlatform : 'instagram',
-					returnTo: `/dashboard/${pathPlatform}`
-				};
-			} else {
-				return redirectWithError(req, 'OAuth session expired. Please log in and try connecting again.');
-			}
+			return redirectWithError(req, 'OAuth session expired or invalid. Please try connecting again.');
 		}
 
 		const redirectUri = getRedirectUri(pending.platform, req.url);

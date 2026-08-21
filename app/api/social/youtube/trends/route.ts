@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/auth/jwt';
+import { fetchSafe } from '@/lib/security/ssrf';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
 		}
 
 		// 1. Fetch RSS XML content
-		const xmlRes = await fetch(feedUrl, {
+		const xmlRes = await fetchSafe(feedUrl, {
 			headers: { 'User-Agent': 'Shrameco Auto Studio RSS Fetcher' },
 			cache: 'no-store',
 		});

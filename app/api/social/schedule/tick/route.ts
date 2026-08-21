@@ -22,7 +22,10 @@ async function handleTick(req: NextRequest): Promise<NextResponse> {
 	try {
 		// Guard: requires a valid cron secret. This route publishes for ALL users.
 		const cronSecret = process.env.CRON_SECRET;
-		if (!cronSecret || getCronSecret(req) !== cronSecret) {
+		if (!cronSecret || cronSecret.length < 16) {
+			return NextResponse.json({ error: 'CRON_SECRET is not configured (minimum 16 chars).' }, { status: 500 });
+		}
+		if (getCronSecret(req) !== cronSecret) {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 		}
 
@@ -37,15 +40,23 @@ async function handleTick(req: NextRequest): Promise<NextResponse> {
 
 		let publishedCount = 0;
 
-		for (const video of dueVideos) {
-			const platform = video.platform || 'youtube';
+		for (const dueVideo of dueVideos) {
+			const platform = dueVideo.platform || 'youtube';
+			// Atomically claim the post (compare-and-set) so concurrent publishers
+			// (background scheduler, cron tick, schedule GET) can never double-publish it.
+			const previewUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(dueVideo.caption.slice(0, 100))}`;
+			const video = await ScheduledVideo.findOneAndUpdate(
+				{ _id: dueVideo._id, status: 'queued', scheduledAt: { $lte: now } },
+				{ $set: { status: 'sent', postUrl: previewUrl } },
+				{ new: true }
+			);
+
+			if (!video) {
+				console.log(`[Scheduler Tick] Video ${dueVideo._id} was already claimed by another publisher; skipping.`);
+				continue;
+			}
+
 			console.log(`[Scheduler Tick] Processing video: ${video._id} for platform: ${platform}`);
-			
-			// Lock immediately
-			video.status = 'sent';
-			const previewUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(video.caption.slice(0, 100))}`;
-			video.postUrl = previewUrl;
-			await video.save();
 
 			try {
 				const socialRecord = await SocialAccount.findOne({
@@ -100,8 +111,24 @@ async function handleTick(req: NextRequest): Promise<NextResponse> {
 						accountId: socialRecord.accountId,
 						caption: video.caption,
 						imageUrl: video.imageUrl || undefined,
-						mediaType: platform === 'instagram' ? mediaType : undefined,
+						videoUrl: (video.format === 'reel' || video.format === 'video' || video.format === 'short') ? video.imageUrl : undefined,
+						mediaType,
+						contentFormat: video.format,
 						scopes: socialRecord.scopes,
+
+						// Forward LinkedIn extensions
+						slides: video.slides,
+						link: video.link,
+						linkedInContentType: video.linkedInContentType,
+						documentDataUrl: video.documentDataUrl,
+						documentName: video.documentName,
+						articleTitle: video.articleTitle,
+						articleDescription: video.articleDescription,
+						articleThumbnail: video.articleThumbnail,
+						videoDataUrl: video.videoDataUrl,
+						videoName: video.videoName,
+						videoType: video.videoType,
+						videoTitle: video.videoTitle,
 					});
 
 					if (result.postUrl) {

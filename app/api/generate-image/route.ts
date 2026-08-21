@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { saveMedia } from '@/lib/files/mediaStore';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
 	try {
 		const session = await getAuthSession();
-		const userId = session?.userId || 'dev_user_123';
+		if (!session) {
+			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`generate-image:${session.userId}`, 20, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
+		}
 
 		const { prompt, width, height } = await req.json();
 		if (!prompt || !prompt.trim()) {
@@ -27,14 +35,9 @@ export async function POST(req: NextRequest) {
 
 		const buffer = Buffer.from(await response.arrayBuffer());
 
-		const saved = await saveMedia(buffer, 'png', userId, { contentType: 'image/png' });
+		const saved = await saveMedia(buffer, 'png', session.userId, { contentType: 'image/png' });
 
-		const reqHost = req.headers.get('host') || 'localhost:3000';
-		const isLocal = reqHost.includes('localhost') || reqHost.includes('127.0.0.1');
-		const proto = req.headers.get('x-forwarded-proto') || (isLocal ? 'http' : 'https');
-		const publicHost = `${proto}://${reqHost}`;
-
-		const imageUrl = saved.external ? saved.url : `${publicHost}${saved.url}`;
+		const imageUrl = saved.url;
 
 		return NextResponse.json({
 			imageUrl,

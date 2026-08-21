@@ -45,17 +45,10 @@ export async function saveMedia(
 	}
 
 	// Local development / self-hosted fallback
-	try {
-		const dir = getUserUploadsDir(userId);
-		if (!fs.existsSync(dir)) {
-			fs.mkdirSync(dir, { recursive: true });
-		}
-		fs.writeFileSync(path.join(dir, uniqueName), buffer);
-		return { url: getUserUploadsUrl(userId, uniqueName), external: false };
-	} catch (err) {
-		console.warn('Local disk write failed (read-only filesystem); falling back to Data URL:', err);
-		const mime = opts?.contentType || (cleanExt === 'jpg' || cleanExt === 'jpeg' ? 'image/jpeg' : cleanExt === 'mp4' ? 'video/mp4' : 'image/png');
-		const dataUrl = `data:${mime};base64,${buffer.toString('base64')}`;
-		return { url: dataUrl, external: true };
+	const dir = getUserUploadsDir(userId);
+	if (!fs.existsSync(dir)) {
+		fs.mkdirSync(dir, { recursive: true });
 	}
+	fs.writeFileSync(path.join(dir, uniqueName), buffer);
+	return { url: getUserUploadsUrl(userId, uniqueName), external: false };
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { saveMedia } from '@/lib/files/mediaStore';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -8,7 +9,14 @@ export const maxDuration = 120;
 export async function POST(req: NextRequest) {
 	try {
 		const session = await getAuthSession();
-		const userId = session?.userId || 'dev_user_123';
+		if (!session) {
+			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`generate-video:${session.userId}`, 20, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
+		}
 
 		const { prompt } = await req.json();
 		if (!prompt || !prompt.trim()) {
@@ -16,53 +24,29 @@ export async function POST(req: NextRequest) {
 		}
 
 		const falApiKey = process.env.FAL_AI_API_KEY;
-		const reqHost = req.headers.get('host') || 'localhost:3000';
-		const isLocal = reqHost.includes('localhost') || reqHost.includes('127.0.0.1');
-		const proto = req.headers.get('x-forwarded-proto') || (isLocal ? 'http' : 'https');
-		const publicHost = `${proto}://${reqHost}`;
-		const fallbackVideoUrl = `${publicHost}/uploads/sample_reel.mp4`;
-
 		if (!falApiKey) {
-			return NextResponse.json({ videoUrl: fallbackVideoUrl, provider: 'demo-fallback' });
+			return NextResponse.json({ error: 'FAL_AI_API_KEY not configured' }, { status: 500 });
 		}
 
 		console.log('[generate-video] Calling fal.ai REST API with prompt:', prompt.slice(0, 80));
 
-		let submitRes: Response | null = null;
-		try {
-			const controller = new AbortController();
-			const timeoutId = setTimeout(() => controller.abort(), 4000);
+		// Submit to the queue
+		const submitRes = await fetch('https://queue.fal.run/fal-ai/minimax-video', {
+			method: 'POST',
+			headers: {
+				Authorization: `Key ${falApiKey}`,
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({
+				prompt,
+				aspect_ratio: '9:16',
+				duration: 6,
+			}),
+		});
 
-			submitRes = await fetch('https://queue.fal.run/fal-ai/minimax-video', {
-				method: 'POST',
-				headers: {
-					Authorization: `Key ${falApiKey}`,
-					'Content-Type': 'application/json',
-				},
-				body: JSON.stringify({
-					prompt,
-					aspect_ratio: '9:16',
-					duration: 6,
-				}),
-				signal: controller.signal,
-			});
-			clearTimeout(timeoutId);
-		} catch (fetchErr) {
-			console.warn('[generate-video] Fal.ai request timed out or failed, using local video fallback:', fetchErr);
-			return NextResponse.json({
-				videoUrl: fallbackVideoUrl,
-				provider: 'demo-fallback',
-				message: 'Using fast local sample Reel video for testing!'
-			});
-		}
-
-		if (!submitRes || !submitRes.ok) {
-			console.warn('[generate-video] fal.ai submit warning or locked account');
-			return NextResponse.json({
-				videoUrl: fallbackVideoUrl,
-				provider: 'demo-fallback',
-				message: 'Fal.ai API balance exhausted; generated high-quality sample Reel video for testing!'
-			});
+		if (!submitRes.ok) {
+			const err = await submitRes.text();
+			throw new Error(`fal.ai submit failed (${submitRes.status}): ${err.slice(0, 200)}`);
 		}
 
 		const submitData = await submitRes.json();
@@ -114,14 +98,15 @@ export async function POST(req: NextRequest) {
 
 		console.log('[generate-video] fal.ai video ready:', falVideoUrl);
 
-		// Download and save locally so we have a stable public URL
+		// Download and save locally so we have a stable public ngrok URL for Instagram
 		const videoRes = await fetch(falVideoUrl);
 		if (!videoRes.ok) throw new Error(`Failed to download fal.ai video: ${videoRes.status}`);
 
 		const buffer = Buffer.from(await videoRes.arrayBuffer());
-		const saved = await saveMedia(buffer, 'mp4', userId, { contentType: 'video/mp4' });
 
-		const publicVideoUrl = saved.external ? saved.url : `${publicHost}${saved.url}`;
+		const saved = await saveMedia(buffer, 'mp4', session.userId, { contentType: 'video/mp4' });
+
+		const publicVideoUrl = saved.url;
 		console.log('[generate-video] Saved to:', publicVideoUrl);
 
 		return NextResponse.json({ videoUrl: publicVideoUrl, provider: 'fal-ai' });

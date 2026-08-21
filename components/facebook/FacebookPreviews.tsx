@@ -254,6 +254,7 @@ export interface FacebookStoryPreviewProps {
 	timestamp?: string;
 	autoPlay?: boolean;
 	segmentMs?: number;
+	storyMode?: 'media_only' | 'text_only' | 'text_overlay';
 }
 
 export function FacebookStoryPreview({
@@ -264,6 +265,7 @@ export function FacebookStoryPreview({
 	timestamp = 'Just now',
 	autoPlay = true,
 	segmentMs = 5000,
+	storyMode = 'media_only',
 }: FacebookStoryPreviewProps) {
 	const frames = segments && segments.length > 0 ? segments : [{ url: '', type: 'photo' as const }];
 	const [active, setActive] = useState(0);
@@ -305,6 +307,12 @@ export function FacebookStoryPreview({
 	const currentSrc = currentFrame?.url || '';
 	const isCurrentVideo = currentFrame?.type === 'video';
 
+	const hasMedia = !!currentSrc;
+	const hasText = caption.trim().length > 0;
+	const isTextOnlyStory = !hasMedia && hasText;
+	// Text overlay applies to photos; video is kept cleanly as video only (no overlay)
+	const shouldShowCaptionOverlay = hasMedia && !isCurrentVideo && hasText;
+
 	return (
 		<div style={{
 			position: 'relative',
@@ -318,14 +326,66 @@ export function FacebookStoryPreview({
 			fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
 			boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
 		}}>
-			<FrameMedia src={currentSrc} forceVideo={isCurrentVideo} muted={muted} />
+			{isTextOnlyStory ? (
+				/* ── Pure Typographic Gradient Story (No media attached, text entered) ── */
+				<div style={{
+					position: 'absolute', inset: 0,
+					background: 'linear-gradient(160deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)',
+					display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center',
+					padding: '60px 20px 80px', textAlign: 'center',
+				}}>
+					{/* Ambient radial glow */}
+					<div style={{
+						position: 'absolute', top: '25%', right: '10%', width: 140, height: 140,
+						background: 'radial-gradient(circle, rgba(59,130,246,0.35) 0%, rgba(0,0,0,0) 70%)',
+						pointerEvents: 'none',
+					}} />
 
-			{/* Scrims */}
-			<div style={{
-				position: 'absolute', inset: 0,
-				background: 'linear-gradient(to bottom, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0) 22%, rgba(0,0,0,0) 68%, rgba(0,0,0,0.65) 100%)',
-				pointerEvents: 'none', zIndex: 5,
-			}} />
+					{/* Brand pill */}
+					<div style={{
+						background: '#1877F2', color: '#fff', fontSize: 10, fontWeight: 800,
+						letterSpacing: 1.2, textTransform: 'uppercase', padding: '4px 12px',
+						borderRadius: 20, marginBottom: 18, boxShadow: '0 4px 12px rgba(24,119,242,0.3)',
+					}}>
+						{handle || 'FACEBOOK STORY'}
+					</div>
+
+					{/* Text Card */}
+					<div style={{
+						background: 'rgba(255, 255, 255, 0.08)',
+						backdropFilter: 'blur(12px)',
+						border: '1px solid rgba(255, 255, 255, 0.15)',
+						borderRadius: 16,
+						padding: '16px 14px',
+						maxWidth: '100%',
+						boxShadow: '0 12px 30px rgba(0,0,0,0.3)',
+					}}>
+						<p style={{
+							margin: 0,
+							fontSize: caption.length > 200 ? 12 : caption.length > 100 ? 14 : 16,
+							fontWeight: 700,
+							lineHeight: 1.45,
+							color: '#FFFFFF',
+							whiteSpace: 'pre-line',
+							wordBreak: 'break-word',
+						}}>
+							{caption.trim()}
+						</p>
+					</div>
+				</div>
+			) : (
+				/* ── Media Story (Clean Video or Photo with optional text overlay) ── */
+				<FrameMedia src={currentSrc} forceVideo={isCurrentVideo} muted={muted} />
+			)}
+
+			{/* Scrims (when media is displayed) */}
+			{!isTextOnlyStory && (
+				<div style={{
+					position: 'absolute', inset: 0,
+					background: 'linear-gradient(to bottom, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0) 22%, rgba(0,0,0,0) 68%, rgba(0,0,0,0.65) 100%)',
+					pointerEvents: 'none', zIndex: 5,
+				}} />
+			)}
 
 			{/* Progress bars */}
 			<div style={{ position: 'absolute', top: 10, left: 10, right: 10, display: 'flex', gap: 4, zIndex: 20 }}>
@@ -367,8 +427,8 @@ export function FacebookStoryPreview({
 				</button>
 			</div>
 
-			{/* Caption lower-third */}
-			{caption && (
+			{/* Caption lower-third (ONLY in text_overlay mode for photos) */}
+			{shouldShowCaptionOverlay && (
 				<div style={{ position: 'absolute', left: 12, right: 12, bottom: 64, zIndex: 20 }}>
 					<div style={{
 						background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(14px)',

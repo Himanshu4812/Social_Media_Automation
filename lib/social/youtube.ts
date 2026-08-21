@@ -80,9 +80,44 @@ export const youtubeService: PlatformService = {
 	},
 
 	async publish({ accessToken, caption, imageUrl, visibility, categoryId, madeForKids }: PublishInput): Promise<PublishResult> {
-		const isVideoDataUrl = imageUrl && imageUrl.startsWith('data:video/');
-		
-		if (!isVideoDataUrl) {
+		const targetMedia = imageUrl;
+		let mediaBuffer: Buffer | null = null;
+		let mimeType = 'video/mp4';
+
+		if (targetMedia) {
+			if (targetMedia.startsWith('data:video/') || targetMedia.startsWith('data:')) {
+				const match = targetMedia.match(/^data:([^;]+);base64,(.*)$/);
+				if (match) {
+					mimeType = match[1];
+					mediaBuffer = Buffer.from(match[2], 'base64');
+				}
+			} else if (targetMedia.startsWith('http://') || targetMedia.startsWith('https://')) {
+				try {
+					const res = await fetch(targetMedia);
+					if (res.ok) {
+						mediaBuffer = Buffer.from(await res.arrayBuffer());
+						mimeType = res.headers.get('content-type') || 'video/mp4';
+					}
+				} catch (err) {
+					console.warn('Failed to fetch remote video for YouTube upload:', err);
+				}
+			} else if (targetMedia.startsWith('/uploads/') || targetMedia.startsWith('uploads/')) {
+				try {
+					const fs = await import('fs');
+					const path = await import('path');
+					const cleanRel = targetMedia.replace(/^[\/\\]+/, '');
+					const filePath = path.join(process.cwd(), 'public', cleanRel);
+					if (fs.existsSync(filePath)) {
+						mediaBuffer = fs.readFileSync(filePath);
+						mimeType = cleanRel.endsWith('.mov') ? 'video/quicktime' : cleanRel.endsWith('.webm') ? 'video/webm' : 'video/mp4';
+					}
+				} catch (err) {
+					console.warn('Failed to read local file for YouTube upload:', err);
+				}
+			}
+		}
+
+		if (!mediaBuffer) {
 			// YouTube Data API does not expose Community Tab text/image posts.
 			// We return a simulated post URL so text/image posts succeed gracefully in history logs.
 			const mockPostId = `community_post_${Math.random().toString(36).substring(2, 9)}`;
@@ -91,16 +126,6 @@ export const youtubeService: PlatformService = {
 				videoId: mockPostId,
 			};
 		}
-
-		// Parse the data URL (it is a video)
-		const match = imageUrl.match(/^data:([^;]+);base64,(.*)$/);
-		if (!match) {
-			throw new Error('Invalid media format. Expected a base64 Data URL.');
-		}
-
-		const mimeType = match[1];
-		const base64Data = match[2];
-		const mediaBuffer = Buffer.from(base64Data, 'base64');
 
 		// Split the caption into Title and Description if they are separated by double newline,
 		// or use default splitting logic

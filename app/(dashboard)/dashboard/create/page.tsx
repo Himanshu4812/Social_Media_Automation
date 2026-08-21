@@ -50,6 +50,7 @@ import {
 	ChevronRight,
 } from 'lucide-react';
 import Link from 'next/link';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface PostVariation {
 	id: string;
@@ -80,6 +81,14 @@ const PLATFORM_META: Record<string, { label: string; icon: any; accent: string }
 	x: { label: 'X', icon: Twitter, accent: '#111827' },
 	facebook: { label: 'Facebook', icon: Facebook, accent: '#1877F2' },
 	youtube: { label: 'YouTube', icon: Youtube, accent: '#FF0000' },
+};
+
+const PLATFORM_STUDIO_PATH: Record<string, string> = {
+	linkedin: '/dashboard/linkedin',
+	x: '/dashboard/x',
+	instagram: '/dashboard/instagram',
+	facebook: '/dashboard/facebook',
+	youtube: '/dashboard/youtube',
 };
 
 const PLATFORM_FORMATS: Record<string, Array<{ id: string; label: string }>> = {
@@ -382,7 +391,7 @@ function DashboardInner() {
 			const res = await fetch('/api/social/accounts');
 			const data = await res.json();
 			if (res.ok && data.accounts) {
-				setConnectedAccounts(data.accounts);
+				setConnectedAccounts(data.accounts.filter((a: any) => a.platform !== 'x' && a.platform !== 'twitter'));
 			}
 		} catch (err) {
 			console.error('Failed to load social accounts:', err);
@@ -399,6 +408,7 @@ function DashboardInner() {
 		const socialError = params.get('social_error');
 		if (connectedPlatform) {
 			showNotification(`${connectedPlatform} account connected successfully!`);
+			notifyAccountsChanged();
 		} else if (socialError) {
 			showNotification(decodeURIComponent(socialError));
 		}
@@ -689,6 +699,7 @@ function DashboardInner() {
 			if (res.ok) {
 				setConnectedAccounts((prev) => prev.filter((a) => a.platform !== platform));
 				showNotification(`${PLATFORM_META[platform]?.label || platform} disconnected.`);
+				notifyAccountsChanged();
 			} else {
 				showNotification('Failed to disconnect account.');
 			}
@@ -886,7 +897,6 @@ function DashboardInner() {
 						<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 mb-10">
 							{[
 								{ id: 'linkedin', label: 'LinkedIn', icon: Linkedin, color: 'text-blue-600', bg: 'bg-blue-50', accent: '#0A66C2' },
-								{ id: 'x', label: 'X (Twitter)', icon: Twitter, color: 'text-slate-900', bg: 'bg-slate-100', accent: '#111827' },
 								{ id: 'instagram', label: 'Instagram', icon: Instagram, color: 'text-pink-600', bg: 'bg-pink-50', accent: '#E1306C' },
 								{ id: 'facebook', label: 'Facebook', icon: Facebook, color: 'text-blue-700', bg: 'bg-blue-50', accent: '#1877F2' },
 								{ id: 'youtube', label: 'YouTube', icon: Youtube, color: 'text-red-600', bg: 'bg-red-50', accent: '#FF0000' },
@@ -911,7 +921,7 @@ function DashboardInner() {
 										)}
 										{connected && (
 											<Link
-												href={plat.id === 'youtube' ? '/dashboard/youtube' : '/dashboard/publish'}
+												href={PLATFORM_STUDIO_PATH[plat.id] || '/dashboard/publish'}
 												onClick={(e) => e.stopPropagation()}
 												className={`absolute top-4 right-4 flex items-center space-x-1 text-[10px] font-extrabold py-1 px-2.5 rounded-full transition-all border hover:scale-105 active:scale-95 shadow-xs z-20 ${
 													plat.id === 'youtube'
@@ -925,7 +935,7 @@ function DashboardInner() {
 														: 'bg-indigo-50 hover:bg-indigo-100 text-indigo-650 hover:text-indigo-700 border-indigo-100'
 												}`}
 											>
-												<span>{plat.id === 'youtube' ? 'Studio' : 'Publish'}</span>
+												<span>Studio</span>
 												<ExternalLink className="w-3.5 h-3.5" />
 											</Link>
 										)}
@@ -1111,7 +1121,6 @@ function DashboardInner() {
 												className="w-full bg-white border border-slate-200 text-slate-900 text-sm rounded-xl px-4 py-2.5 shadow-sm focus:border-emerald-500 focus:outline-none"
 											>
 												<option value="linkedin">LinkedIn (Professional)</option>
-												<option value="x">Twitter / X (Punchy)</option>
 												<option value="instagram">Instagram (Visual)</option>
 												<option value="facebook">Facebook (Social)</option>
 												<option value="youtube">YouTube (Engaging)</option>

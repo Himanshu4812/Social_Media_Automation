@@ -295,11 +295,14 @@ function InsightsContent() {
 		const totalViews = filtered.reduce((s, p) => s + (p.views || 0), 0);
 		const totalReactions = filtered.reduce((s, p) => s + p.reactions, 0);
 		const totalComments = filtered.reduce((s, p) => s + p.comments, 0);
-		const baseDenom = totalViews > 0 
-			? totalViews 
-			: (insights.followers > 0 ? insights.followers : (filtered.length || 1));
-		const calculatedEng = ((totalReactions + totalComments) / baseDenom) * 100;
-		const avgEng = (insights.engagementRate && insights.engagementRate > 0) ? insights.engagementRate : calculatedEng;
+		const followers = insights.followers || 0;
+		const avgEng = followers > 0
+			? ((totalReactions + totalComments) / followers) * 100
+			: totalViews > 0
+			? ((totalReactions + totalComments) / totalViews) * 100
+			: filtered.length > 0
+			? (filtered.reduce((s, p) => s + (p.engagementRate || 0), 0) / filtered.length)
+			: 0;
 
 		return {
 			currentRange,
@@ -311,27 +314,32 @@ function InsightsContent() {
 				postsCount: filtered.length,
 				reactions: totalReactions,
 				comments: totalComments,
-				engagementRate: parseFloat(avgEng.toFixed(2)),
-				views: totalViews || insights.views || (totalReactions + totalComments) * 10 || 0,
+				engagementRate: parseFloat(avgEng.toFixed(1)),
+				views: totalViews,
 			}
 		};
 	}, [insights, selectedTab]);
 
 	// ── Chart data from filtered posts ──────────────────────────────────────
 	const chartData = useMemo(() => {
-		// Only use real measured values — never simulate/derive fake follower counts.
-		// Followers and Net New Followers are channel-level metrics; YouTube Data API
-		// doesn't return per-post follower deltas, so we keep those at 0 (honest).
 		const getVal = (post: YouTubeVideoItem): number => {
 			switch (selectedMetric) {
-				case 'Profile Views':     return post.views || 0;     // real per-video view count
-				case 'Posts':             return 1;              // count of posts
-				case 'Reactions':         return post.reactions;  // real likes
-				case 'Comments':          return post.comments;   // real comments
-				// Followers / Net New Followers — no per-post delta from YouTube API → 0
-				case 'Net New Followers':
+				case 'Profile Views':
+				case 'Views':
+					return post.views || 0;
+				case 'Posts':
+					return 1;
+				case 'Reactions':
+					return post.reactions || 0;
+				case 'Comments':
+					return post.comments || 0;
+				case 'Engagement Rate':
+				case 'Eng. Rate':
+					return post.engagementRate || 0;
 				case 'Followers':
-				default:                  return 0;
+				case 'Net New Followers':
+				default:
+					return 0;
 			}
 		};
 
@@ -371,21 +379,34 @@ function InsightsContent() {
 
 		for (let d = new Date(rangeStart); d <= rangeEnd; d.setDate(d.getDate() + 1)) {
 			const key = new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-			allDays[key] = buckets[key] ?? 0;
+			if (selectedMetric === 'Followers') {
+				allDays[key] = insights?.followers || 0;
+			} else {
+				allDays[key] = buckets[key] ?? 0;
+			}
 		}
 
 		return Object.entries(allDays).map(([date, value]) => ({ date, value }));
-	}, [filteredPosts, selectedMetric, currentRange]);
+	}, [filteredPosts, selectedMetric, currentRange, insights?.followers]);
 
 	// ── Comparison chart data (same metric, previous period) ────────────────
 	const comparisonChartData = useMemo(() => {
 		const getVal = (post: YouTubeVideoItem): number => {
 			switch (selectedMetric) {
-				case 'Profile Views': return post.views || 0;
-				case 'Posts':         return 1;
-				case 'Reactions':     return post.reactions;
-				case 'Comments':      return post.comments;
-				default:              return 0;
+				case 'Profile Views':
+				case 'Views':
+					return post.views || 0;
+				case 'Posts':
+					return 1;
+				case 'Reactions':
+					return post.reactions || 0;
+				case 'Comments':
+					return post.comments || 0;
+				case 'Engagement Rate':
+				case 'Eng. Rate':
+					return post.engagementRate || 0;
+				default:
+					return 0;
 			}
 		};
 		if (comparisonPosts.length === 0) return [];
@@ -1062,15 +1083,28 @@ function InsightsContent() {
 										{insights.channelAvatar ? (
 											<img src={insights.channelAvatar} alt="" className="w-10 h-10 rounded-full object-cover border border-slate-100 shadow-sm" />
 										) : (
-											<div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center text-red-600 font-extrabold text-sm">
-												{insights.channelName.charAt(0).toUpperCase()}
+											<div className={`w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-sm ${
+												platformParam === 'facebook' ? 'bg-blue-100 text-blue-600' :
+												platformParam === 'instagram' ? 'bg-pink-100 text-pink-600' :
+												platformParam === 'linkedin' ? 'bg-blue-100 text-blue-700' :
+												platformParam === 'x' ? 'bg-slate-150 text-slate-800' :
+												'bg-red-100 text-red-600'
+											}`}>
+												{insights.channelName ? insights.channelName.charAt(0).toUpperCase() : 'C'}
 											</div>
 										)}
-										<div className="absolute -bottom-1 -right-1 bg-white p-0.5 rounded-full shadow-xs border border-slate-50">
-											<svg viewBox="0 0 24 24" className="w-3.5 h-3.5">
-												<path d="M23.498 6.163a3.003 3.003 0 0 0-2.11-2.11C19.518 3.545 12 3.545 12 3.545s-7.518 0-9.388.508a3.003 3.003 0 0 0-2.11 2.11C0 8.033 0 12 0 12s0 3.967.502 5.837a3.003 3.003 0 0 0 2.11 2.11c1.87.508 9.388.508 9.388.508s7.518 0 9.388-.508a3.003 3.003 0 0 0 2.11-2.11C24 15.967 24 12 24 12s0-3.967-.502-5.837z" fill="#FF0000"/>
-												<polygon points="9.545 15.568 15.818 12 9.545 8.432" fill="#FFFFFF"/>
-											</svg>
+										<div className="absolute -bottom-1 -right-1 bg-white p-0.5 rounded-full shadow-xs border border-slate-50 flex items-center justify-center">
+											{platformParam === 'facebook' ? (
+												<Facebook className="w-3.5 h-3.5 text-blue-600 fill-current" />
+											) : platformParam === 'instagram' ? (
+												<Instagram className="w-3.5 h-3.5 text-pink-600" />
+											) : platformParam === 'linkedin' ? (
+												<Linkedin className="w-3.5 h-3.5 text-blue-700 fill-current" />
+											) : platformParam === 'x' ? (
+												<Twitter className="w-3.5 h-3.5 text-slate-900 fill-current" />
+											) : (
+												<Youtube className="w-3.5 h-3.5 text-red-600 fill-current" />
+											)}
 										</div>
 									</div>
 									<span className="font-extrabold text-sm text-slate-800">{insights.channelName}</span>
@@ -1081,17 +1115,28 @@ function InsightsContent() {
 									{renderTextWithHashtags(selectedModalPost.title)}
 								</p>
 
-								{/* Preview Image */}
-								<div className="relative aspect-video w-full rounded-xl overflow-hidden bg-slate-900 border border-slate-200 shadow-sm group">
-									<img src={selectedModalPost.thumbnail} alt="" className="w-full h-full object-cover" />
-									<div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-										<div className="w-12 h-12 rounded-full bg-white/95 shadow-md flex items-center justify-center text-red-600 hover:scale-105 active:scale-95 transition-transform cursor-pointer">
-											<svg viewBox="0 0 24 24" className="w-6 h-6 fill-current ml-0.5">
-												<path d="M8 5v14l11-7z" />
-											</svg>
-										</div>
+								{/* Media Preview (Only rendered when a thumbnail / photo / video exists) */}
+								{selectedModalPost.thumbnail && selectedModalPost.thumbnail.trim() && (
+									<div className="relative aspect-video w-full rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shadow-sm group">
+										<img
+											src={selectedModalPost.thumbnail}
+											alt=""
+											className="w-full h-full object-cover"
+											onError={(e) => {
+												(e.currentTarget.parentElement as HTMLElement)?.classList.add('hidden');
+											}}
+										/>
+										{(selectedModalPost.type === 'reel' || platformParam === 'youtube') && (
+											<div className="absolute inset-0 bg-black/25 flex items-center justify-center">
+												<div className="w-12 h-12 rounded-full bg-white/95 shadow-md flex items-center justify-center text-red-600 hover:scale-105 active:scale-95 transition-transform cursor-pointer">
+													<svg viewBox="0 0 24 24" className="w-6 h-6 fill-current ml-0.5">
+														<path d="M8 5v14l11-7z" />
+													</svg>
+												</div>
+											</div>
+										)}
 									</div>
-								</div>
+								)}
 
 								{/* Divider */}
 								<div className="border-t border-slate-100 my-2" />
@@ -1137,66 +1182,84 @@ function InsightsContent() {
 								</div>
 
 								{/* Action buttons */}
-								<div className="flex items-center space-x-2">
-									<a
-										href={selectedModalPost.postUrl || (platformParam === 'instagram' ? 'https://instagram.com' : platformParam === 'linkedin' ? 'https://linkedin.com' : platformParam === 'facebook' ? 'https://facebook.com' : platformParam === 'x' ? 'https://x.com' : `https://www.youtube.com/watch?v=${selectedModalPost.id}`)}
-										target="_blank"
-										rel="noopener noreferrer"
-										className="inline-flex items-center space-x-1.5 px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 rounded-lg shadow-sm transition-all"
-									>
-										<span>Go to post</span>
-										<ExternalLink className="w-3.5 h-3.5" />
-									</a>
+								{(() => {
+									const postUrl = (() => {
+										if (selectedModalPost.postUrl && selectedModalPost.postUrl.startsWith('http')) return selectedModalPost.postUrl;
+										if (selectedModalPost.permalink && selectedModalPost.permalink.startsWith('http')) return selectedModalPost.permalink;
+										if (platformParam === 'facebook') {
+											if (selectedModalPost.id.includes('_')) {
+												const [pageId, postId] = selectedModalPost.id.split('_');
+												return `https://www.facebook.com/permalink.php?story_fbid=${postId}&id=${pageId}`;
+											}
+											return `https://www.facebook.com/permalink.php?story_fbid=${selectedModalPost.id}`;
+										}
+										if (platformParam === 'instagram') return `https://instagram.com`;
+										if (platformParam === 'linkedin') return 'https://linkedin.com';
+										if (platformParam === 'x') return `https://x.com/i/web/status/${selectedModalPost.id}`;
+										return `https://www.youtube.com/watch?v=${selectedModalPost.id}`;
+									})();
 
-									{/* Three-dot actions menu */}
-									<div className="relative" ref={modalActionsRef}>
-										<button
-											onClick={() => setIsModalActionsOpen(!isModalActionsOpen)}
-											className={`p-2 border rounded-lg text-slate-400 hover:text-slate-700 transition-colors ${
-												isModalActionsOpen
-													? 'bg-slate-100 border-slate-300 text-slate-700'
-													: 'bg-white border-slate-200 hover:bg-slate-50'
-											}`}
-										>
-											<MoreVertical className="w-3.5 h-3.5" />
-										</button>
+									return (
+										<div className="flex items-center space-x-2">
+											<a
+												href={postUrl}
+												target="_blank"
+												rel="noopener noreferrer"
+												className="inline-flex items-center space-x-1.5 px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 rounded-lg shadow-sm transition-all"
+											>
+												<span>Go to post</span>
+												<ExternalLink className="w-3.5 h-3.5" />
+											</a>
 
-										{/* Dropdown menu — no Duplicate */}
-										{isModalActionsOpen && (
-											<div className="absolute bottom-full right-0 mb-2 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 w-52 z-10 text-xs font-semibold text-slate-700">
-												{/* Share Link in a Post */}
+											{/* Three-dot actions menu */}
+											<div className="relative" ref={modalActionsRef}>
 												<button
-													onClick={() => {
-														const url = selectedModalPost.postUrl || `https://www.youtube.com/watch?v=${selectedModalPost.id}`;
-														window.open(`https://www.youtube.com/share?url=${encodeURIComponent(url)}`, '_blank');
-														setIsModalActionsOpen(false);
-													}}
-													className="w-full flex items-center space-x-3 px-4 py-2.5 hover:bg-slate-50 transition-colors text-left"
+													onClick={() => setIsModalActionsOpen(!isModalActionsOpen)}
+													className={`p-2 border rounded-lg text-slate-400 hover:text-slate-700 transition-colors ${
+														isModalActionsOpen
+															? 'bg-slate-100 border-slate-300 text-slate-700'
+															: 'bg-white border-slate-200 hover:bg-slate-50'
+													}`}
 												>
-													<svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-														<path strokeLinecap="round" strokeLinejoin="round" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-													</svg>
-													<span>Share Link in a Post</span>
+													<MoreVertical className="w-3.5 h-3.5" />
 												</button>
 
-												{/* Copy link */}
-												<button
-													onClick={() => {
-														const url = selectedModalPost.postUrl || `https://www.youtube.com/watch?v=${selectedModalPost.id}`;
-														navigator.clipboard.writeText(url).catch(() => {});
-														setIsModalActionsOpen(false);
-													}}
-													className="w-full flex items-center space-x-3 px-4 py-2.5 hover:bg-slate-50 transition-colors text-left"
-												>
-													<svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-														<path strokeLinecap="round" strokeLinejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
-													</svg>
-													<span>Copy link</span>
-												</button>
+												{/* Dropdown menu */}
+												{isModalActionsOpen && (
+													<div className="absolute bottom-full right-0 mb-2 bg-white border border-slate-200 rounded-xl shadow-xl py-1.5 w-52 z-10 text-xs font-semibold text-slate-700">
+														{/* Share Link in a Post */}
+														<button
+															onClick={() => {
+																window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(postUrl)}`, '_blank');
+																setIsModalActionsOpen(false);
+															}}
+															className="w-full flex items-center space-x-3 px-4 py-2.5 hover:bg-slate-50 transition-colors text-left"
+														>
+															<svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+																<path strokeLinecap="round" strokeLinejoin="round" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+															</svg>
+															<span>Share Link in a Post</span>
+														</button>
+
+														{/* Copy link */}
+														<button
+															onClick={() => {
+																navigator.clipboard.writeText(postUrl).catch(() => {});
+																setIsModalActionsOpen(false);
+															}}
+															className="w-full flex items-center space-x-3 px-4 py-2.5 hover:bg-slate-50 transition-colors text-left"
+														>
+															<svg className="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+																<path strokeLinecap="round" strokeLinejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+															</svg>
+															<span>Copy link</span>
+														</button>
+													</div>
+												)}
 											</div>
-										)}
-									</div>
-								</div>
+										</div>
+									);
+								})()}
 							</div>
 						</div>
 					</div>

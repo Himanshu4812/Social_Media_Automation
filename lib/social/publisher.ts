@@ -4,6 +4,9 @@ import { xService } from './x';
 import { instagramService } from './instagram';
 import { youtubeService } from './youtube';
 import { facebookService } from './facebook';
+import { fetchSafe, readCappedBody } from '@/lib/security/ssrf';
+
+const MAX_FETCHED_MEDIA_BYTES = 15 * 1024 * 1024; // 15 MB cap for remote images fetched server-side
 
 const MAX_CAPTION: Record<SocialPlatform, number> = {
 	linkedin: 3000,
@@ -70,12 +73,14 @@ export async function publishToPlatform(
 		videoTitle?: string;
 	}
 ): Promise<PublishResult> {
-	const isStory = input.mediaType === 'STORY' || input.contentFormat === 'story';
-	const caption = (input.caption || (isStory ? 'Story Update' : '')).trim();
-	if (!caption && !isStory) throw new Error('Caption is required.');
+	const caption = input.caption ? input.caption.trim() : '';
+	const hasMedia = !!input.imageUrl || !!input.videoUrl || (Array.isArray(input.carouselImages) && input.carouselImages.length > 0) || !!input.documentDataUrl || !!input.videoDataUrl || (Array.isArray(input.slides) && input.slides.length > 0) || !!input.linkUrl || !!input.link;
+	if (!caption && !hasMedia) {
+		throw new Error('Caption or media/link is required.');
+	}
 
 	const maxLen = MAX_CAPTION[platform];
-	if (caption.length > maxLen) {
+	if (caption && caption.length > maxLen) {
 		throw new Error(`Caption exceeds the ${maxLen}-character limit for ${platform}.`);
 	}
 	if (IMAGE_REQUIRED[platform] && !input.imageUrl && !input.videoUrl && !(input.slides && input.slides.length > 0)) {
@@ -85,133 +90,70 @@ export async function publishToPlatform(
 	let imageUrl: string | undefined = input.imageUrl;
 	let videoUrl: string | undefined = input.videoUrl;
 
-	// In some cases, client passes video url in imageUrl parameter
-	if (input.mediaType === 'REEL' && imageUrl && !videoUrl) {
-		videoUrl = imageUrl;
-		imageUrl = undefined;
+	const formatNormalized = (input.contentFormat || input.mediaType || '').toLowerCase();
+	const isVideoFormat = formatNormalized === 'reel' || formatNormalized === 'video' || formatNormalized === 'short';
+
+	// Auto-promote imageUrl to videoUrl if format is video-based or URL has video extension
+	if ((isVideoFormat || !videoUrl) && imageUrl) {
+		const lowerImg = imageUrl.toLowerCase();
+		if (isVideoFormat || lowerImg.includes('.mp4') || lowerImg.includes('.mov') || lowerImg.includes('.webm') || lowerImg.includes('.mkv') || lowerImg.includes('.avi') || lowerImg.startsWith('data:video/')) {
+			videoUrl = imageUrl;
+			imageUrl = undefined;
+		}
 	}
 
-	if (imageUrl && (imageUrl.startsWith('/uploads/') || imageUrl.includes('/uploads/'))) {
-		const relPath = imageUrl.includes('/uploads/') ? imageUrl.slice(imageUrl.indexOf('/uploads/')) : imageUrl;
-		if (platform === 'instagram') {
-			try {
-				const fs = require('fs');
-				const path = require('path');
-				const filePath = path.join(process.cwd(), 'public', relPath);
-				if (fs.existsSync(filePath)) {
-					const fileBuffer = fs.readFileSync(filePath);
-					const ext = path.extname(filePath).toLowerCase();
-					const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-					const blob = new Blob([fileBuffer], { type: mime });
-					const form = new FormData();
-					form.append('reqtype', 'fileupload');
-					form.append('fileToUpload', blob, path.basename(filePath));
-
-					const cdnRes = await fetch('https://catbox.moe/user/api.php', {
-						method: 'POST',
-						body: form,
-					});
-					if (cdnRes.ok) {
-						const cdnUrl = (await cdnRes.text()).trim();
-						if (cdnUrl.startsWith('http')) {
-							imageUrl = cdnUrl;
-						}
-					}
-				}
-			} catch (cdnErr) {
-				console.warn('[Publisher] CDN upload fallback warning:', cdnErr);
-			}
-
-			if (imageUrl.startsWith('/uploads/') || imageUrl.includes('/uploads/')) {
-				imageUrl = `https://overtime-statue-finless.ngrok-free.dev${relPath}`;
-			}
-		} else if (platform === 'x' && process.env.BUFFER_API_KEY) {
-			imageUrl = `https://overtime-statue-finless.ngrok-free.dev${relPath}`;
-		} else {
-			try {
-				const fs = require('fs');
-				const path = require('path');
-				const filePath = path.join(process.cwd(), 'public', relPath);
-				if (fs.existsSync(filePath)) {
-					const buffer = fs.readFileSync(filePath);
-					const ext = path.extname(filePath).toLowerCase();
-					let mime = 'image/png';
-					if (ext === '.mp4') mime = 'video/mp4';
-					else if (ext === '.mov') mime = 'video/quicktime';
-					else if (ext === '.webm') mime = 'video/webm';
-					else if (ext === '.mkv') mime = 'video/x-matroska';
-					else if (ext === '.avi') mime = 'video/x-msvideo';
-					else if (ext === '.jpeg' || ext === '.jpg') mime = 'image/jpeg';
-					else if (ext === '.webp') mime = 'image/webp';
-					
-					imageUrl = `data:${mime};base64,${buffer.toString('base64')}`;
-				}
-			} catch (e) {
-				console.error('Failed to read local uploaded file for publishing:', e);
-			}
+	if (platform === 'instagram') {
+		if (imageUrl) {
+			imageUrl = await ensureInstagramPublicMediaUrl(imageUrl);
 		}
-	} else if (imageUrl && imageUrl.startsWith('http')) {
-		if (platform === 'instagram' && (imageUrl.includes('pollinations.ai') || !imageUrl.match(/\.(jpeg|jpg|png|webp)($|\?)/i))) {
-			try {
-				const imgRes = await fetch(imageUrl);
-				if (imgRes.ok) {
-					const buffer = await imgRes.arrayBuffer();
-					const blob = new Blob([buffer], { type: 'image/jpeg' });
-					const form = new FormData();
-					form.append('reqtype', 'fileupload');
-					form.append('fileToUpload', blob, 'ai_post.jpg');
-					const cdnRes = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: form });
-					if (cdnRes.ok) {
-						const staticCdnUrl = (await cdnRes.text()).trim();
-						if (staticCdnUrl.startsWith('http')) {
-							imageUrl = staticCdnUrl;
-						}
+		if (videoUrl) {
+			videoUrl = await ensureInstagramPublicMediaUrl(videoUrl);
+		}
+		if (input.carouselImages && input.carouselImages.length > 0) {
+			input.carouselImages = await Promise.all(input.carouselImages.map(img => ensureInstagramPublicMediaUrl(img)));
+		}
+	} else {
+		if (imageUrl && imageUrl.startsWith('/uploads/')) {
+			if (platform === 'x' && process.env.BUFFER_API_KEY) {
+				const publicHost = process.env.LINKEDIN_REDIRECT_URI
+					? new URL(process.env.LINKEDIN_REDIRECT_URI).origin
+					: '';
+				imageUrl = `${publicHost}${imageUrl}`;
+			} else {
+				try {
+					const fs = require('fs');
+					const path = require('path');
+					const cleanRel = imageUrl.replace(/^[\/\\]+/, '');
+					const filePath = path.join(process.cwd(), 'public', cleanRel);
+					if (fs.existsSync(filePath)) {
+						const buffer = fs.readFileSync(filePath);
+						const ext = path.extname(filePath).toLowerCase();
+						let mime = 'image/png';
+						if (ext === '.mp4') mime = 'video/mp4';
+						else if (ext === '.mov') mime = 'video/quicktime';
+						else if (ext === '.webm') mime = 'video/webm';
+						else if (ext === '.mkv') mime = 'video/x-matroska';
+						else if (ext === '.avi') mime = 'video/x-msvideo';
+						else if (ext === '.jpeg' || ext === '.jpg') mime = 'image/jpeg';
+						else if (ext === '.webp') mime = 'image/webp';
+						
+						imageUrl = `data:${mime};base64,${buffer.toString('base64')}`;
 					}
+				} catch (e) {
+					console.error('Failed to read local uploaded file for publishing:', e);
 				}
-			} catch (e) {
-				console.warn('[Publisher] AI image CDN caching warning:', e);
 			}
-		} else if (IMAGE_AS_DATA_URL[platform]) {
+		} else if (imageUrl && imageUrl.startsWith('http') && IMAGE_AS_DATA_URL[platform]) {
 			imageUrl = await fetchToDataUrl(imageUrl);
 		}
-	}
 
-	if (videoUrl && (videoUrl.startsWith('/uploads/') || videoUrl.includes('/uploads/'))) {
-		const relPath = videoUrl.includes('/uploads/') ? videoUrl.slice(videoUrl.indexOf('/uploads/')) : videoUrl;
-		if (platform === 'instagram') {
-			try {
-				const fs = require('fs');
-				const path = require('path');
-				const filePath = path.join(process.cwd(), 'public', relPath);
-				if (fs.existsSync(filePath)) {
-					const fileBuffer = fs.readFileSync(filePath);
-					const ext = path.extname(filePath).toLowerCase();
-					const mime = ext === '.mov' ? 'video/quicktime' : ext === '.webm' ? 'video/webm' : 'video/mp4';
-					const blob = new Blob([fileBuffer], { type: mime });
-					const form = new FormData();
-					form.append('reqtype', 'fileupload');
-					form.append('fileToUpload', blob, path.basename(filePath));
-
-					const cdnRes = await fetch('https://catbox.moe/user/api.php', {
-						method: 'POST',
-						body: form,
-					});
-					if (cdnRes.ok) {
-						const cdnUrl = (await cdnRes.text()).trim();
-						if (cdnUrl.startsWith('http')) {
-							videoUrl = cdnUrl;
-						}
-					}
-				}
-			} catch (cdnErr) {
-				console.warn('[Publisher] CDN video upload warning:', cdnErr);
+		if (videoUrl && videoUrl.startsWith('/uploads/')) {
+			if (platform === 'x' && process.env.BUFFER_API_KEY) {
+				const publicHost = process.env.LINKEDIN_REDIRECT_URI
+					? new URL(process.env.LINKEDIN_REDIRECT_URI).origin
+					: '';
+				videoUrl = `${publicHost}${videoUrl}`;
 			}
-
-			if (videoUrl.startsWith('/uploads/') || videoUrl.includes('/uploads/')) {
-				videoUrl = `https://overtime-statue-finless.ngrok-free.dev${relPath}`;
-			}
-		} else if (platform === 'x' && process.env.BUFFER_API_KEY) {
-			videoUrl = `https://overtime-statue-finless.ngrok-free.dev${relPath}`;
 		}
 	}
 
@@ -250,9 +192,97 @@ export async function publishToPlatform(
 }
 
 async function fetchToDataUrl(url: string): Promise<string> {
-	const res = await fetch(url);
+	const res = await fetchSafe(url, {}, { maxBytes: MAX_FETCHED_MEDIA_BYTES });
 	if (!res.ok) throw new Error('Failed to fetch the image for publishing.');
 	const contentType = res.headers.get('content-type') || 'image/png';
-	const buffer = Buffer.from(await res.arrayBuffer());
+	const buffer = await readCappedBody(res, MAX_FETCHED_MEDIA_BYTES);
 	return `data:${contentType};base64,${buffer.toString('base64')}`;
+}
+
+async function uploadBufferToPublicBridge(buffer: Buffer, isVideo: boolean = false): Promise<string | null> {
+	// 1. Primary high-speed direct CDN bridge: uguu.se
+	try {
+		const fd = new FormData();
+		const filename = isVideo ? 'media.mp4' : 'media.jpg';
+		const mime = isVideo ? 'video/mp4' : 'image/jpeg';
+		fd.append('files[]', new Blob([new Uint8Array(buffer)], { type: mime }), filename);
+
+		const res = await fetch('https://uguu.se/upload.php', {
+			method: 'POST',
+			body: fd,
+			signal: AbortSignal.timeout(10000),
+		});
+		if (res.ok) {
+			const data = await res.json();
+			const url = data?.files?.[0]?.url;
+			if (url) return url;
+		}
+	} catch (e) {
+		console.warn('Primary public bridge upload error:', e);
+	}
+
+	// 2. Secondary fallback for images: freeimage.host
+	if (!isVideo) {
+		try {
+			const fd = new FormData();
+			fd.append('key', '6d207e02198a847aa98d0a2a901485a5');
+			fd.append('action', 'upload');
+			fd.append('source', buffer.toString('base64'));
+			fd.append('format', 'json');
+
+			const res = await fetch('https://freeimage.host/api/1/upload', {
+				method: 'POST',
+				body: fd,
+				signal: AbortSignal.timeout(12000),
+			});
+			if (res.ok) {
+				const data = await res.json();
+				const publicUrl = data?.image?.url || data?.image?.display_url;
+				if (publicUrl) return publicUrl;
+			}
+		} catch (e) {
+			console.warn('Secondary image bridge upload error:', e);
+		}
+	}
+
+	return null;
+}
+
+async function ensureInstagramPublicMediaUrl(mediaUrl: string, isVideo: boolean = false): Promise<string> {
+	if (!mediaUrl) return mediaUrl;
+
+	const isLocalOrTunnel = mediaUrl.startsWith('/uploads/') || mediaUrl.startsWith('data:') || mediaUrl.includes('localhost') || mediaUrl.includes('127.0.0.1') || mediaUrl.includes('.ngrok') || mediaUrl.includes('pollinations.ai');
+
+	// If already a clean public URL (e.g. Unsplash, Cloudinary, AWS S3, etc.)
+	if (!isLocalOrTunnel && (mediaUrl.startsWith('http://') || mediaUrl.startsWith('https://'))) {
+		return mediaUrl;
+	}
+
+	let buffer: Buffer | null = null;
+	if (mediaUrl.startsWith('data:')) {
+		const match = mediaUrl.match(/^data:[^;]+;base64,(.*)$/);
+		if (match) buffer = Buffer.from(match[1], 'base64');
+	} else if (mediaUrl.startsWith('/uploads/') || mediaUrl.startsWith('uploads/')) {
+		try {
+			const fs = require('fs');
+			const path = require('path');
+			const cleanRel = mediaUrl.replace(/^[\/\\]+/, '');
+			const filePath = path.join(process.cwd(), 'public', cleanRel);
+			if (fs.existsSync(filePath)) {
+				buffer = fs.readFileSync(filePath);
+			}
+		} catch (_) {}
+	} else if (mediaUrl.startsWith('http://') || mediaUrl.startsWith('https://')) {
+		try {
+			const res = await fetch(mediaUrl, { signal: AbortSignal.timeout(12000) });
+			if (res.ok) buffer = Buffer.from(await res.arrayBuffer());
+		} catch (_) {}
+	}
+
+	if (buffer) {
+		const bridgeUrl = await uploadBufferToPublicBridge(buffer, isVideo);
+		if (bridgeUrl) return bridgeUrl;
+	}
+
+	return mediaUrl;
 }

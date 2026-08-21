@@ -25,7 +25,7 @@ interface SidebarProviderProps {
 	defaultOpen?: boolean;
 }
 
-export function SidebarProvider({ children, defaultOpen = false }: SidebarProviderProps) {
+export function SidebarProvider({ children, defaultOpen = true }: SidebarProviderProps) {
 	const [open, setOpen] = useState(defaultOpen);
 
 	const toggleSidebar = () => setOpen((prev) => !prev);

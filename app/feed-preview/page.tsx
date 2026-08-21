@@ -19,28 +19,21 @@ import Link from 'next/link';
 
 function FeedPreviewInner() {
 	const searchParams = useSearchParams();
-	const platform = (searchParams.get('platform') || 'facebook').toLowerCase();
+	const platform = (searchParams.get('platform') || 'linkedin').toLowerCase();
 	const accountName = searchParams.get('accountName') || 'Demo User';
 	const caption = searchParams.get('caption') || 'Excited to announce our latest milestone and product roadmap!';
 	const [imageUrl, setImageUrl] = useState<string | null>(null);
-	const [videoUrl, setVideoUrl] = useState<string | null>(null);
-	const [redirecting, setRedirecting] = useState(platform === 'youtube' || platform === 'instagram');
+	const [redirecting, setRedirecting] = useState(platform === 'youtube' || platform === 'instagram' || platform === 'linkedin');
 
 	useEffect(() => {
-		const storedImg = sessionStorage.getItem('feed_preview_media');
-		const storedVid = sessionStorage.getItem('feed_preview_video');
-		if (storedVid) {
-			setVideoUrl(storedVid);
-		} else {
-			setVideoUrl(searchParams.get('videoUrl') || null);
-		}
-		if (storedImg) {
-			setImageUrl(storedImg);
+		const stored = sessionStorage.getItem('feed_preview_media');
+		if (stored) {
+			setImageUrl(stored);
 		} else {
 			setImageUrl(searchParams.get('imageUrl') || null);
 		}
 
-		if (platform === 'youtube' || platform === 'instagram') {
+		if (platform === 'youtube' || platform === 'instagram' || platform === 'linkedin') {
 			setRedirecting(true);
 			const resolveAndRedirect = async () => {
 				try {
@@ -104,14 +97,6 @@ function FeedPreviewInner() {
 		);
 	}
 
-	const isFb = platform === 'facebook';
-	const platformTitle = isFb ? 'Simulated Facebook Feed' : platform === 'youtube' ? 'Simulated YouTube Feed' : platform === 'instagram' ? 'Simulated Instagram Feed' : 'Simulated LinkedIn Feed';
-	const platformHeaderBg = isFb ? 'bg-[#1877F2]' : 'bg-[#0A66C2]';
-	const platformInitial = isFb ? 'f' : 'in';
-
-	const activeVideoUrl = videoUrl || (imageUrl && (imageUrl.includes('.mp4') || imageUrl.includes('.mov') || imageUrl.includes('.webm') || imageUrl.startsWith('data:video/')) ? imageUrl : null);
-	const activeImageUrl = activeVideoUrl ? null : imageUrl;
-
 	return (
 		<div className="min-h-screen bg-[#F3F2EF] font-sans text-slate-900 pb-16">
 			{/* Top Navigation Bar */}
@@ -127,10 +112,10 @@ function FeedPreviewInner() {
 						</Link>
 						<div className="h-4 w-px bg-slate-300" />
 						<div className="flex items-center space-x-2">
-							<div className={`w-8 h-8 rounded-lg ${platformHeaderBg} text-white font-bold flex items-center justify-center text-xs`}>
-								{platformInitial}
+							<div className="w-8 h-8 rounded-lg bg-[#0A66C2] text-white font-bold flex items-center justify-center text-xs">
+								in
 							</div>
-							<span className="font-extrabold text-sm text-slate-900 tracking-tight">{platformTitle}</span>
+							<span className="font-extrabold text-sm text-slate-900 tracking-tight">Simulated LinkedIn Feed</span>
 						</div>
 					</div>
 
@@ -155,12 +140,12 @@ function FeedPreviewInner() {
 					{/* Post Header */}
 					<div className="p-4 flex items-start justify-between">
 						<div className="flex items-center space-x-3">
-							<div className={`w-12 h-12 rounded-full ${isFb ? 'bg-gradient-to-br from-[#1877F2] to-[#0A52B5]' : 'bg-gradient-to-br from-[#0A66C2] to-[#3D8090]'} text-white font-bold text-sm flex items-center justify-center shadow-md`}>
+							<div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#0A66C2] to-[#3D8090] text-white font-bold text-sm flex items-center justify-center shadow-md">
 								{accountName.charAt(0).toUpperCase()}
 							</div>
 							<div>
 								<div className="flex items-center space-x-1.5">
-									<h4 className="font-bold text-sm text-slate-900 hover:text-[#1877F2] cursor-pointer">
+									<h4 className="font-bold text-sm text-slate-900 hover:text-[#0A66C2] cursor-pointer">
 										{accountName}
 									</h4>
 									<span className="text-[10px] text-slate-400 font-normal">• 1st</span>
@@ -184,17 +169,10 @@ function FeedPreviewInner() {
 						{caption}
 					</div>
 
-					{/* Attached Media Video Player */}
-					{activeVideoUrl && (
-						<div className="w-full bg-black border-y border-slate-100 overflow-hidden flex items-center justify-center">
-							<video src={activeVideoUrl} controls autoPlay loop className="w-full max-h-[580px] object-contain" />
-						</div>
-					)}
-
-					{/* Attached Media Image Graphic */}
-					{activeImageUrl && (
+					{/* Attached Media Graphic */}
+					{imageUrl && (
 						<div className="w-full bg-slate-950 border-y border-slate-100 overflow-hidden">
-							<img src={activeImageUrl} alt="Attached Social Media Graphic" className="w-full h-auto object-cover max-h-[580px]" />
+							<img src={imageUrl} alt="Attached Social Media Graphic" className="w-full h-auto object-cover max-h-[580px]" />
 						</div>
 					)}
 

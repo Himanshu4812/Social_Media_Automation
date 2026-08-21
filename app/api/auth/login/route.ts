@@ -4,9 +4,15 @@ import { dbConnect } from '@/lib/db/mongoose';
 import { User } from '@/models/User';
 import { signJwtToken, AUTH_COOKIE_NAME } from '@/lib/auth/jwt';
 import { memoryStore } from '@/lib/db/memoryStore';
+import { checkRateLimit, clientIp } from '@/lib/security/rateLimit';
 
 export async function POST(req: NextRequest) {
 	try {
+		const rate = checkRateLimit(`login:${clientIp(req)}`, 10, 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Too many login attempts. Please try again later.' }, { status: 429 });
+		}
+
 		const { email, password } = await req.json();
 
 		if (!email || !password) {

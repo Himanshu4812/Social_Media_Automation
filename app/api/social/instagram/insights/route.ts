@@ -22,7 +22,6 @@ export async function GET(req: NextRequest) {
 		posts: [
 			{
 				id: 'demo_ig_1',
-				type: 'post',
 				title: 'New AI Studio features launching today! 🚀',
 				publishedAt: new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString(),
 				thumbnail: '',
@@ -34,8 +33,7 @@ export async function GET(req: NextRequest) {
 			},
 			{
 				id: 'demo_ig_2',
-				type: 'reel',
-				title: 'Work smarter, not harder. Automation is key. 🎬',
+				title: 'Work smarter, not harder. Automation is key.',
 				publishedAt: new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString(),
 				thumbnail: '',
 				views: 18200,
@@ -55,9 +53,7 @@ export async function GET(req: NextRequest) {
 		}
 		userId = session.userId;
 
-		const isRefresh = req.nextUrl.searchParams.get('refresh') === 'true';
-		const cacheKey = userId + ':instagram_insights';
-		const cached = isRefresh ? null : apiCache.get<any>(cacheKey);
+		const cached = apiCache.get<any>(userId + ':instagram_insights');
 		if (cached) {
 			return NextResponse.json({ insights: cached });
 		}
@@ -65,8 +61,8 @@ export async function GET(req: NextRequest) {
 		// Load credentials with short-lived TTL memory cache
 		const account = await getConnectedSocialAccount(session.userId, 'instagram');
 
-		if (!account || !account.accessToken || account.accessToken === 'demo_token' || account.accountId === 'demo_ig_account_id') {
-			apiCache.set(cacheKey, fallbackData, CACHE_TTL.INSIGHTS);
+		if (!account || !account.accessToken || account.accountId === 'demo_ig_account_id') {
+			apiCache.set(userId + ':instagram_insights', fallbackData, CACHE_TTL.INSIGHTS);
 			return NextResponse.json({ insights: fallbackData });
 		}
 
@@ -76,47 +72,59 @@ export async function GET(req: NextRequest) {
 			const totalLikes = (rawInsights.media || []).reduce((sum: number, item: any) => sum + (item.likes || 0), 0);
 			const totalComments = (rawInsights.media || []).reduce((sum: number, item: any) => sum + (item.comments || 0), 0);
 			const totalViews = (rawInsights.media || []).reduce((sum: number, item: any) => sum + (item.views || 0), 0);
-			
-			const totalInteractions = totalLikes + totalComments;
-			const baseDenominator = totalViews > 0 
-				? totalViews 
-				: ((rawInsights.followers && rawInsights.followers > 0) ? rawInsights.followers : ((rawInsights.media || []).length || 1));
-			const avgEngagementRate = ((totalInteractions / baseDenominator) * 100);
+			const followers = rawInsights.followers || 0;
 
 			const mappedPosts = (rawInsights.media || []).map((item: any) => {
 				const itemViews = item.views || 0;
 				const itemLikes = item.likes || 0;
 				const itemComments = item.comments || 0;
-				const itemInteractions = itemLikes + itemComments;
-				const itemEngRate = itemViews > 0 ? ((itemInteractions / itemViews) * 100) : (itemInteractions * 10);
+				const itemEngSum = itemLikes + itemComments;
+				const itemEngRate = itemViews > 0
+					? (itemEngSum / itemViews) * 100
+					: followers > 0
+					? (itemEngSum / followers) * 100
+					: itemEngSum > 0
+					? itemEngSum * 10
+					: 0;
+
+				const rawType = (item.type || '').toUpperCase();
+				const type = rawType === 'REEL' ? 'reel' : rawType === 'STORY' ? 'story' : rawType === 'CAROUSEL_ALBUM' ? 'carousel' : 'post';
 
 				return {
 					id: item.id,
-					type: item.type ? item.type.toLowerCase() : 'post',
-					title: item.title || 'Untitled Post',
+					type,
+					title: item.title || (type === 'reel' ? 'Instagram Reel' : type === 'story' ? 'Instagram Story' : 'Instagram Post'),
 					publishedAt: new Date(item.timestamp).toISOString(),
 					thumbnail: item.thumbnail || '',
-					views: itemViews,
+					views: itemViews > 0 ? itemViews : null,
 					reactions: itemLikes,
 					comments: itemComments,
-					engagementRate: parseFloat(itemEngRate.toFixed(2)),
+					engagementRate: parseFloat(itemEngRate.toFixed(1)),
 					postUrl: item.permalink || '',
 				};
 			});
 
+			const avgEngagementRate = followers > 0
+				? ((totalLikes + totalComments) / followers) * 100
+				: totalViews > 0
+				? ((totalLikes + totalComments) / totalViews) * 100
+				: mappedPosts.length > 0
+				? (mappedPosts.reduce((sum: number, p: any) => sum + p.engagementRate, 0) / mappedPosts.length)
+				: 0;
+
 			const insightsData = {
-				channelName: rawInsights.channelName || account.accountName || 'studio_test_dev',
-				channelAvatar: rawInsights.channelAvatar || account.avatarUrl || '',
+				channelName: account.accountName || 'Instagram Business Account',
+				channelAvatar: account.avatarUrl || '',
 				followers: rawInsights.followers || 0,
-				postsCount: rawInsights.postsCount || (rawInsights.media || []).length,
-				views: totalViews || rawInsights.impressions || rawInsights.profileViews || totalInteractions * 10 || 0,
+				postsCount: (rawInsights.media || []).length,
+				views: totalViews || rawInsights.impressions || rawInsights.profileViews || 0,
 				reactions: totalLikes,
 				comments: totalComments,
-				engagementRate: parseFloat(avgEngagementRate.toFixed(2)),
+				engagementRate: parseFloat(avgEngagementRate.toFixed(1)),
 				posts: mappedPosts,
 			};
 
-			apiCache.set(cacheKey, insightsData, CACHE_TTL.INSIGHTS);
+			apiCache.set(userId + ':instagram_insights', insightsData, CACHE_TTL.INSIGHTS);
 			return NextResponse.json({ insights: insightsData });
 		} catch (apiErr) {
 			console.error('Failed to fetch real-time Instagram insights from API:', apiErr);

@@ -92,16 +92,6 @@ async function publishReel(input: PublishInput): Promise<PublishResult> {
 			const localMedia = getLocalMediaBuffer(videoUrl);
 			if (localMedia) {
 				blobToUpload = new Blob([new Uint8Array(localMedia.buffer)], { type: localMedia.mime });
-			} else {
-				try {
-					const fetched = await fetch(videoUrl);
-					if (fetched.ok) {
-						const buf = await fetched.arrayBuffer();
-						blobToUpload = new Blob([buf], { type: fetched.headers.get('content-type') || 'video/mp4' });
-					}
-				} catch (fetchErr) {
-					console.warn('[publishReel] Pre-fetch videoUrl warning:', fetchErr);
-				}
 			}
 		}
 
@@ -155,7 +145,7 @@ async function publishReel(input: PublishInput): Promise<PublishResult> {
 		}
 
 		// Phase 4: Poll Reel processing status until published or timeout
-		let permalinkUrl = `https://www.facebook.com/reel/${videoId}`;
+		let permalinkUrl = `https://facebook.com/reel/${videoId}`;
 		const maxAttempts = 12;
 		for (let i = 0; i < maxAttempts; i++) {
 			await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -164,8 +154,7 @@ async function publishReel(input: PublishInput): Promise<PublishResult> {
 				if (statusRes.ok) {
 					const statusData = await statusRes.json();
 					if (statusData.permalink_url) {
-						const raw = statusData.permalink_url;
-						permalinkUrl = raw.startsWith('http') ? raw : `https://www.facebook.com${raw.startsWith('/') ? '' : '/'}${raw}`;
+						permalinkUrl = statusData.permalink_url;
 					}
 					const state = statusData.status?.video_status;
 					if (state === 'ready' || state === 'published') {
@@ -177,13 +166,51 @@ async function publishReel(input: PublishInput): Promise<PublishResult> {
 			}
 		}
 
-		if (!permalinkUrl.startsWith('http')) {
-			permalinkUrl = `https://${permalinkUrl}`;
-		}
-
 		return {
 			postUrl: permalinkUrl,
 		};
+}
+
+export function formatFacebookPermalink(postIdOrItem: string | any, accountId: string, type?: string): string {
+	if (typeof postIdOrItem === 'object' && postIdOrItem !== null) {
+		if (postIdOrItem.permalink_url && typeof postIdOrItem.permalink_url === 'string' && postIdOrItem.permalink_url.startsWith('http')) {
+			return postIdOrItem.permalink_url;
+		}
+		if (postIdOrItem.link && typeof postIdOrItem.link === 'string' && postIdOrItem.link.startsWith('http')) {
+			return postIdOrItem.link;
+		}
+		if (postIdOrItem.url && typeof postIdOrItem.url === 'string' && postIdOrItem.url.startsWith('http')) {
+			return postIdOrItem.url;
+		}
+		const id = String(postIdOrItem.id || '');
+		return formatFacebookPermalink(id, accountId, type || postIdOrItem.type);
+	}
+
+	const idStr = String(postIdOrItem || '').trim();
+	if (!idStr) return `https://www.facebook.com/${accountId}`;
+
+	if (type === 'reel') {
+		return `https://www.facebook.com/reel/${idStr}`;
+	}
+	if (type === 'story') {
+		return `https://www.facebook.com/${accountId}/stories`;
+	}
+
+	if (idStr.includes('_')) {
+		const parts = idStr.split('_');
+		const pageId = parts[0] || accountId;
+		const postId = parts[1] || parts[0];
+		return `https://www.facebook.com/permalink.php?story_fbid=${postId}&id=${pageId}`;
+	}
+
+	return `https://www.facebook.com/permalink.php?story_fbid=${idStr}&id=${accountId}`;
+}
+
+function logToFile(msg: string) {
+	try {
+		const logPath = path.join(process.cwd(), 'server_debug.log');
+		fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`);
+	} catch (e) {}
 }
 
 export const facebookService: PlatformService = {
@@ -215,10 +242,12 @@ export const facebookService: PlatformService = {
 		const tokenRes = await fetch(`${API_BASE}/oauth/access_token?${tokenParams.toString()}&client_secret=${clientSecret}`);
 		if (!tokenRes.ok) {
 			const err = await tokenRes.text();
+			logToFile(`[Facebook OAuth] Token exchange failed (${tokenRes.status}): ${err}`);
 			throw new Error(`Facebook token exchange failed (${tokenRes.status}): ${err.slice(0, 300)}`);
 		}
 		const tokenData = await tokenRes.json();
 		const shortLivedToken = tokenData.access_token;
+		logToFile(`[Facebook OAuth] Obtained short-lived user token.`);
 
 		// 2. Exchange short-lived user token for long-lived user token
 		const longTokenParams = new URLSearchParams({
@@ -235,17 +264,42 @@ export const facebookService: PlatformService = {
 			const longTokenData = await longTokenRes.json();
 			userToken = longTokenData.access_token || shortLivedToken;
 			expiresIn = longTokenData.expires_in || expiresIn;
+			logToFile(`[Facebook OAuth] Upgraded to long-lived user token.`);
+		} else {
+			logToFile(`[Facebook OAuth] Long-lived upgrade returned ${longTokenRes.status}, using short-lived.`);
 		}
 
 		// 3. Fetch user's managed Facebook Pages to obtain Page ID and Page Access Token
-		const pagesRes = await fetch(`${API_BASE}/me/accounts?access_token=${userToken}`);
-		const pagesData = pagesRes.ok ? await pagesRes.json() : { data: [] };
-		const pages = pagesData.data || [];
+		logToFile(`[Facebook OAuth] Querying ${API_BASE}/me/accounts ...`);
+		const pagesRes = await fetch(`${API_BASE}/me/accounts?fields=id,name,access_token,category,tasks&access_token=${userToken}`);
+		let pages: any[] = [];
+		
+		if (pagesRes.ok) {
+			const pagesData = await pagesRes.json();
+			pages = pagesData.data || [];
+			logToFile(`[Facebook OAuth] /me/accounts returned ${pages.length} pages: ${JSON.stringify(pages.map((p: any) => ({ name: p.name, id: p.id })))}`);
+		} else {
+			const errText = await pagesRes.text();
+			logToFile(`[Facebook OAuth] /me/accounts FAILED (${pagesRes.status}): ${errText}`);
+		}
+
+		// Also check granted permissions for debugging
+		try {
+			const permRes = await fetch(`${API_BASE}/me/permissions?access_token=${userToken}`);
+			if (permRes.ok) {
+				const permData = await permRes.json();
+				const granted = (permData.data || []).filter((p: any) => p.status === 'granted').map((p: any) => p.permission);
+				const declined = (permData.data || []).filter((p: any) => p.status === 'declined').map((p: any) => p.permission);
+				logToFile(`[Facebook OAuth] Granted permissions: ${granted.join(', ')} | Declined: ${declined.join(', ')}`);
+			}
+		} catch (e) {
+			logToFile(`[Facebook OAuth] Permissions query exception: ${e}`);
+		}
 
 		if (pages.length > 0) {
-			// Select target page: prioritize 'Test12' or 'Test01', otherwise default to first available page
-			const targetPage = pages.find((p: any) => p.name && (p.name.toLowerCase().includes('test12') || p.name.toLowerCase().includes('test01'))) || pages[0];
-			console.log(`[Facebook OAuth] Connected Target Page: "${targetPage.name}" (ID: ${targetPage.id})`);
+			// Select the active granted Facebook Page
+			const targetPage = pages[0];
+			console.log(`[Facebook OAuth] Selected Page: "${targetPage.name}" (ID: ${targetPage.id})`);
 
 			return {
 				accessToken: targetPage.access_token,
@@ -267,7 +321,7 @@ export const facebookService: PlatformService = {
 		const meData = await meRes.json();
 		const avatarUrl = meData.picture?.data?.url || '';
 
-		console.log(`[Facebook OAuth] No Pages found. Connected personal profile: "${meData.name}" (ID: ${meData.id})`);
+		console.warn(`[Facebook OAuth] No Facebook Pages found for user "${meData.name}". Connected as personal profile.`);
 
 		return {
 			accessToken: userToken,
@@ -297,82 +351,15 @@ export const facebookService: PlatformService = {
 			);
 		}
 
-		// Facebook Story Publishing Flow (Dedicated 2-step Meta Story Endpoints: photo_stories and video_stories)
+		// Facebook Story Publishing Flow (2-step: upload to /{page-id}/photos, publish to /{page-id}/photo_stories)
 		if (fmt === 'story') {
 			if (!accountId) throw new Error('Facebook Page ID is required to publish a Story.');
 
-			const targetVideo = input.videoUrl || (imageUrl && (imageUrl.includes('.mp4') || imageUrl.includes('.mov') || imageUrl.includes('.webm')) ? imageUrl : undefined);
-
-			// --- A. Video Story Publishing (2-Step via /{page-id}/video_stories) ---
-			if (targetVideo) {
-				const startEndpoint = `${API_BASE}/${accountId}/video_stories`;
-				const startParams = new URLSearchParams({
-					access_token: accessToken,
-					upload_phase: 'start',
-				});
-
-				const startRes = await fetch(`${startEndpoint}?${startParams.toString()}`, { method: 'POST' });
-				if (!startRes.ok) {
-					const err = await startRes.text();
-					throw new Error(`Facebook Video Story start failed (${startRes.status}): ${err.slice(0, 300)}`);
-				}
-
-				const startData = await startRes.json();
-				const videoId = startData.video_id;
-				const uploadUrl = startData.upload_url;
-
-				if (!videoId || !uploadUrl) {
-					throw new Error('Facebook Video Story start response missing video_id or upload_url.');
-				}
-
-				// Upload binary data
-				const localMedia = getLocalMediaBuffer(targetVideo);
-				let videoBlob: Blob;
-				if (localMedia) {
-					videoBlob = new Blob([new Uint8Array(localMedia.buffer)], { type: localMedia.mime });
-				} else if (targetVideo.startsWith('data:')) {
-					const match = targetVideo.match(/^data:([^;,]+)[;,]/);
-					const mime = match ? match[1] : 'video/mp4';
-					const base64Data = targetVideo.replace(/^data:[^;]+;base64,/, '');
-					videoBlob = new Blob([Buffer.from(base64Data, 'base64')], { type: mime });
-				} else {
-					const fetched = await fetch(targetVideo);
-					const buf = await fetched.arrayBuffer();
-					videoBlob = new Blob([buf], { type: fetched.headers.get('content-type') || 'video/mp4' });
-				}
-
-				const transferRes = await fetch(uploadUrl, {
-					method: 'POST',
-					headers: {
-						'file_offset': '0',
-						'Content-Type': 'application/octet-stream',
-					},
-					body: videoBlob,
-				});
-
-				if (!transferRes.ok) {
-					const err = await transferRes.text();
-					throw new Error(`Facebook Video Story binary upload failed (${transferRes.status}): ${err.slice(0, 300)}`);
-				}
-
-				// Finish Video Story publish
-				const finishParams = new URLSearchParams({
-					access_token: accessToken,
-					upload_phase: 'finish',
-					video_id: videoId,
-					video_state: 'PUBLISHED',
-				});
-
-				const finishRes = await fetch(`${startEndpoint}?${finishParams.toString()}`, { method: 'POST' });
-				if (!finishRes.ok) {
-					const err = await finishRes.text();
-					throw new Error(`Facebook Video Story finish failed (${finishRes.status}): ${err.slice(0, 300)}`);
-				}
-
-				return { postUrl: `https://facebook.com/${accountId}` };
+			// ── Video Story Flow ──
+			if (input.videoUrl || input.videoBlob || input.videoDataUrl) {
+				return publishReel(input);
 			}
 
-			// --- B. Photo Story Publishing (2-Step via /{page-id}/photo_stories) ---
 			const slides = input.carouselImages && input.carouselImages.length > 0
 				? input.carouselImages
 				: (imageUrl ? [imageUrl] : []);
@@ -381,13 +368,15 @@ export const facebookService: PlatformService = {
 				throw new Error('A Story post requires at least one image or video slide.');
 			}
 
+			// Upload each slide as a photo first, then publish to stories
 			const photoEndpoint = `${API_BASE}/${accountId}/photos`;
 			const storyEndpoint = `${API_BASE}/${accountId}/photo_stories`;
 
 			for (const imgUrl of slides) {
 				let uploadRes: Response;
-				const localMedia = getLocalMediaBuffer(imgUrl);
 
+				// Step 1: Upload the photo as unpublished (handling local files, data URIs, and remote URLs)
+				const localMedia = getLocalMediaBuffer(imgUrl);
 				if (localMedia) {
 					const formData = new FormData();
 					formData.append('access_token', accessToken);
@@ -399,11 +388,14 @@ export const facebookService: PlatformService = {
 					const formData = new FormData();
 					formData.append('access_token', accessToken);
 					formData.append('published', 'false');
+
 					const match = imgUrl.match(/^data:([^;,]+)[;,]/);
 					const mime = match ? match[1] : 'image/jpeg';
 					const base64Data = imgUrl.replace(/^data:[^;]+;base64,/, '');
-					const blob = new Blob([Buffer.from(base64Data, 'base64')], { type: mime });
+					const buffer = Buffer.from(base64Data, 'base64');
+					const blob = new Blob([buffer], { type: mime });
 					formData.append('source', blob, `story-${Date.now()}.jpg`);
+					
 					uploadRes = await fetch(photoEndpoint, { method: 'POST', body: formData });
 				} else {
 					uploadRes = await fetch(photoEndpoint, {
@@ -429,7 +421,7 @@ export const facebookService: PlatformService = {
 					throw new Error('Facebook Story photo upload response did not return a photo ID.');
 				}
 
-				// Step 2: Publish photo_id to /{page-id}/photo_stories
+				// Step 2: Publish the photo ID to the Story endpoint
 				const storyRes = await fetch(storyEndpoint, {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -441,12 +433,12 @@ export const facebookService: PlatformService = {
 
 				if (!storyRes.ok) {
 					const err = await storyRes.text();
-					throw new Error(`Facebook Photo Story creation failed (${storyRes.status}): ${err.slice(0, 300)}`);
+					throw new Error(`Facebook Story creation failed (${storyRes.status}): ${err.slice(0, 300)}`);
 				}
 			}
 
 			return {
-				postUrl: `https://facebook.com/${accountId}`,
+				postUrl: formatFacebookPermalink('', accountId, 'story'),
 			};
 		}
 
@@ -517,20 +509,17 @@ export const facebookService: PlatformService = {
 			const postId = postData.id || postData.post_id;
 
 			return {
-				postUrl: postId ? `https://facebook.com/${postId}` : `https://facebook.com/${accountId}`,
+				postUrl: formatFacebookPermalink(postId, accountId, 'carousel'),
 			};
 		}
 
 		// Facebook Standard Video Publishing Flow (POST /{page-id}/videos)
-		const targetVid = input.videoUrl || input.videoDataUrl || (imageUrl && (imageUrl.includes('.mp4') || imageUrl.includes('.mov') || imageUrl.includes('.webm')) ? imageUrl : undefined);
-		if (input.contentFormat === 'video' || targetVid) {
+		if (input.contentFormat === 'video' && (input.videoDataUrl || input.videoUrl || input.videoBlob)) {
 			const videoEndpoint = `https://graph-video.facebook.com/v25.0/${accountId}/videos`;
 			const formData = new FormData();
 			formData.append('access_token', accessToken);
 			formData.append('description', caption);
 			formData.append('published', 'true');
-
-			const activeVid = targetVid || input.videoUrl || '';
 
 			if (input.videoDataUrl && input.videoDataUrl.startsWith('data:')) {
 				const match = input.videoDataUrl.match(/^data:([^;,]+)[;,]/);
@@ -541,14 +530,8 @@ export const facebookService: PlatformService = {
 				formData.append('source', blob, `video-${Date.now()}.mp4`);
 			} else if (input.videoBlob) {
 				formData.append('source', input.videoBlob, `video-${Date.now()}.mp4`);
-			} else if (activeVid) {
-				const localMedia = getLocalMediaBuffer(activeVid);
-				if (localMedia) {
-					const blob = new Blob([new Uint8Array(localMedia.buffer)], { type: localMedia.mime });
-					formData.append('source', blob, localMedia.filename);
-				} else {
-					formData.append('file_url', activeVid);
-				}
+			} else if (input.videoUrl) {
+				formData.append('file_url', input.videoUrl);
 			}
 
 			const postRes = await fetch(videoEndpoint, {
@@ -563,7 +546,7 @@ export const facebookService: PlatformService = {
 			const postData = await postRes.json();
 			const postId = postData.id || postData.video_id;
 
-			let permalinkUrl = postId ? `https://facebook.com/${postId}` : `https://facebook.com/${accountId}`;
+			let permalinkUrl = '';
 			if (postId) {
 				try {
 					const detailsRes = await fetch(`${API_BASE}/${postId}?fields=permalink_url&access_token=${accessToken}`);
@@ -579,14 +562,13 @@ export const facebookService: PlatformService = {
 			}
 
 			return {
-				postUrl: permalinkUrl,
+				postUrl: permalinkUrl || formatFacebookPermalink(postId, accountId, 'video'),
 			};
 		}
 
 		let endpoint = `${API_BASE}/${accountId}/feed`;
-		const isLinkPost = input.contentFormat === 'link' || Boolean(input.linkUrl);
 
-		if (imageUrl && !isLinkPost) {
+		if (imageUrl) {
 			endpoint = `${API_BASE}/${accountId}/photos`;
 
 			const localMedia = getLocalMediaBuffer(imageUrl);
@@ -610,7 +592,7 @@ export const facebookService: PlatformService = {
 				const postId = postData.id || postData.post_id;
 
 				return {
-					postUrl: postId ? `https://www.facebook.com/${postId}` : `https://www.facebook.com/${accountId}`,
+					postUrl: formatFacebookPermalink(postId, accountId, 'photo'),
 				};
 			} else {
 				// Public HTTP/HTTPS URL
@@ -631,19 +613,24 @@ export const facebookService: PlatformService = {
 				const postData = await postRes.json();
 				const postId = postData.id || postData.post_id;
 				return {
-					postUrl: postId ? `https://www.facebook.com/${postId}` : `https://www.facebook.com/${accountId}`,
+					postUrl: formatFacebookPermalink(postId, accountId, 'photo'),
 				};
 			}
 		}
 
-		// Text-only or Link post (POST /{page-id}/feed)
+		// Text-only or Link post
 		const bodyParams = new URLSearchParams({
 			access_token: accessToken,
-			message: caption,
 		});
-		if (isLinkPost && input.linkUrl) {
-			const formattedLink = input.linkUrl.startsWith('http') ? input.linkUrl : `https://${input.linkUrl}`;
-			bodyParams.append('link', formattedLink);
+		if (caption && caption.trim()) {
+			bodyParams.append('message', caption.trim());
+		}
+		let linkToPost = (input.linkUrl || input.link || '').trim();
+		if (linkToPost) {
+			if (!linkToPost.startsWith('http://') && !linkToPost.startsWith('https://')) {
+				linkToPost = `https://${linkToPost}`;
+			}
+			bodyParams.append('link', linkToPost);
 		}
 		const postRes = await fetch(endpoint, {
 			method: 'POST',
@@ -659,7 +646,7 @@ export const facebookService: PlatformService = {
 		const postId = postData.id || postData.post_id;
 
 		return {
-			postUrl: postId ? `https://facebook.com/${postId}` : `https://facebook.com/${accountId}`,
+			postUrl: formatFacebookPermalink(postId, accountId, input.contentFormat === 'link' ? 'link' : 'post'),
 		};
 	},
 
@@ -812,7 +799,6 @@ export const facebookService: PlatformService = {
 
 			const feedPhotoNodeIds = new Set<string>();
 			const feedTimestampMinutes = new Set<string>();
-			const targetToFeedId = new Map<string, string>();
 
 			// Process Feed Edge
 			if (feedRes.status === 'fulfilled') {
@@ -823,24 +809,28 @@ export const facebookService: PlatformService = {
 					const targetId = item.attachments?.data?.[0]?.target?.id ?? item.attachments?.data?.[0]?.object_id;
 					if (targetId) {
 						feedPhotoNodeIds.add(String(targetId));
-						targetToFeedId.set(String(targetId), item.id);
 					}
 
 					const attachments = item.attachments?.data || [];
 					const firstAttach = attachments[0];
 					const subattachments = firstAttach?.subattachments?.data || [];
+					const attachType = (firstAttach?.type || firstAttach?.media_type || '').toLowerCase();
 
 					let type: 'post' | 'carousel' | 'link' | 'reel' | 'story' = 'post';
 					let mediaCount: number | undefined = undefined;
 
-					if (subattachments.length > 1 || firstAttach?.type === 'album' || firstAttach?.media_type === 'album') {
+					if (subattachments.length > 1 || attachType === 'album') {
 						type = 'carousel';
 						mediaCount = subattachments.length || 2;
-					} else if (firstAttach?.type === 'share') {
+					} else if (attachType === 'video_inline' || attachType === 'video') {
+						type = 'reel';
+					} else if (attachType === 'share' || (firstAttach?.unshimmed_url && !firstAttach.unshimmed_url.includes('facebook.com')) || (item.message && item.message.includes('http') && !item.full_picture && !firstAttach?.media?.image)) {
 						type = 'link';
-					} else if (firstAttach?.url && !['photo', 'video_inline', 'video'].includes(firstAttach?.type || '')) {
-						type = 'link';
+					} else {
+						type = 'post';
 					}
+
+					const thumbnail = item.full_picture || firstAttach?.media?.image?.src || item.picture || '';
 
 					const reactions = item.reactions?.summary?.total_count || 0;
 					const comments = item.comments?.summary?.total_count || 0;
@@ -853,9 +843,9 @@ export const facebookService: PlatformService = {
 						message: item.message || '',
 						publishedAt: toSafeIsoString(item.created_time),
 						createdTime: toSafeIsoString(item.created_time),
-						postUrl: item.permalink_url || `https://facebook.com/${item.id}`,
-						permalink: item.permalink_url || `https://facebook.com/${item.id}`,
-						thumbnail: item.full_picture || '',
+						postUrl: formatFacebookPermalink(item, accountId, type),
+						permalink: formatFacebookPermalink(item, accountId, type),
+						thumbnail,
 						mediaCount,
 						views: null,
 						reactions,
@@ -888,8 +878,8 @@ export const facebookService: PlatformService = {
 						message: item.name || '',
 						publishedAt: toSafeIsoString(item.created_time),
 						createdTime: toSafeIsoString(item.created_time),
-						postUrl: item.link || `https://facebook.com/${item.id}`,
-						permalink: item.link || `https://facebook.com/${item.id}`,
+						postUrl: formatFacebookPermalink(item, accountId, 'photo'),
+						permalink: formatFacebookPermalink(item, accountId, 'photo'),
 						thumbnail: thumb,
 						views: null,
 						reactions,
@@ -921,26 +911,6 @@ export const facebookService: PlatformService = {
 					const rawViews = vData?.views ?? vData?.play_count ?? item.views ?? item.video?.views ?? item.video?.play_count;
 					const numericViews = typeof rawViews === 'number' ? rawViews : null;
 
-					const videoId = item.video?.id || item.id;
-					const feedId = targetToFeedId.get(String(videoId));
-					if (feedId) {
-						const existingFeedItem = itemMap.get(feedId);
-						if (existingFeedItem) {
-							existingFeedItem.type = 'reel';
-							if (numericViews !== null) {
-								existingFeedItem.views = numericViews;
-							}
-							if (item.permalink_url) {
-								existingFeedItem.postUrl = item.permalink_url;
-								existingFeedItem.permalink = item.permalink_url;
-							}
-							if (item.thumbnail_url) {
-								existingFeedItem.thumbnail = item.thumbnail_url;
-							}
-							return; // Skip adding a separate duplicate item!
-						}
-					}
-
 					const reactions = item.reactions?.summary?.total_count || 0;
 					const comments = item.comments?.summary?.total_count || 0;
 
@@ -951,8 +921,8 @@ export const facebookService: PlatformService = {
 						message: item.description || '',
 						publishedAt: toSafeIsoString(item.created_time),
 						createdTime: toSafeIsoString(item.created_time),
-						postUrl: item.permalink_url || `https://facebook.com/reel/${item.id}`,
-						permalink: item.permalink_url || `https://facebook.com/reel/${item.id}`,
+						postUrl: formatFacebookPermalink(item, accountId, 'reel'),
+						permalink: formatFacebookPermalink(item, accountId, 'reel'),
 						thumbnail: item.thumbnail_url || '',
 						views: numericViews,
 						reactions,
@@ -977,8 +947,8 @@ export const facebookService: PlatformService = {
 						message: 'Active Page Story',
 						publishedAt: toSafeIsoString(item.creation_time),
 						createdTime: toSafeIsoString(item.creation_time),
-						postUrl: item.url || `https://facebook.com/${accountId}`,
-						permalink: item.url || `https://facebook.com/${accountId}`,
+						postUrl: formatFacebookPermalink(item, accountId, 'story'),
+						permalink: formatFacebookPermalink(item, accountId, 'story'),
 						thumbnail: item.media_url || '',
 						views: null,
 						reactions,
@@ -1004,13 +974,20 @@ export const facebookService: PlatformService = {
 
 			allPosts.forEach((p) => {
 				const engSum = p.reactions + p.comments + (p.shares || 0);
-				const denom = followers > 0 ? followers : (p.views && p.views > 0 ? p.views : 10);
-				p.engagementRate = parseFloat(((engSum / denom) * 100).toFixed(2));
+				if (followers > 0) {
+					p.engagementRate = parseFloat(((engSum / followers) * 100).toFixed(1));
+				} else if (p.views && p.views > 0) {
+					p.engagementRate = parseFloat(((engSum / p.views) * 100).toFixed(1));
+				} else {
+					p.engagementRate = engSum > 0 ? parseFloat((engSum * 10.0).toFixed(1)) : 0;
+				}
 			});
 
-			const totalInteractions = totalLikes + totalComments + totalShares;
-			const baseDenom = followers > 0 ? followers : (totalViews > 0 ? totalViews : (allPosts.length || 1));
-			const avgEngagementRate = parseFloat(((totalInteractions / baseDenom) * (followers > 0 ? 100 : 10)).toFixed(2));
+			const avgEngagementRate = followers > 0
+				? parseFloat((((totalLikes + totalComments + totalShares) / followers) * 100).toFixed(1))
+				: allPosts.length > 0
+				? parseFloat((allPosts.reduce((sum, p) => sum + p.engagementRate, 0) / allPosts.length).toFixed(1))
+				: 0;
 
 			return {
 				channelName,

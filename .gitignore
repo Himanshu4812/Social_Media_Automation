@@ -4,7 +4,10 @@ node_modules/
 # Next.js build outputs
 .next/
 out/
-tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# Server logs
+server_debug.log
 
 # Environment variables
 .env.local
@@ -44,9 +47,8 @@ public/uploads/
 # Docusaurus cache (if used)
 .docusaurus/
 
-# Logs
-*.log
-server_debug.log
+# Next-auth
+.next/auth*
 
 # Next.js standalone output
 *.standalone.*

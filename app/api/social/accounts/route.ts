@@ -6,6 +6,17 @@ import { memoryStore } from '@/lib/db/memoryStore';
 
 export const dynamic = 'force-dynamic';
 
+function sanitizeAccount(a: Record<string, any>) {
+	return {
+		platform: a.platform,
+		accountId: a.accountId || '',
+		accountName: a.accountName,
+		scopes: a.scopes,
+		connected: a.connected,
+		avatarUrl: a.avatarUrl || '',
+	};
+}
+
 export async function GET() {
 	try {
 		const session = await getAuthSession();
@@ -17,20 +28,13 @@ export async function GET() {
 		try {
 			await dbConnect();
 			const dbAccounts = await SocialAccount.find({ userId: session.userId, connected: true }).lean();
-			accounts = dbAccounts.map((a) => ({
-				platform: a.platform,
-				accountId: a.accountId || '',
-				accountName: a.accountName,
-				scopes: a.scopes,
-				connected: a.connected,
-				avatarUrl: a.avatarUrl || '',
-			}));
+			accounts = dbAccounts.map((a) => sanitizeAccount(a));
 		} catch (dbErr) {
 			console.warn('MongoDB connection failed; loading accounts from memoryStore.');
 		}
 
 		if (accounts.length === 0) {
-			accounts = memoryStore.getSocialAccounts(session.userId);
+			accounts = memoryStore.getSocialAccounts(session.userId).map((a) => sanitizeAccount(a));
 		}
 
 		return NextResponse.json({ accounts });

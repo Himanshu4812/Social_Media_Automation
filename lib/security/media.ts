@@ -6,6 +6,8 @@ export const MEDIA_MIME_EXT: Record<string, string> = {
 	'video/mp4': 'mp4',
 	'video/quicktime': 'mov',
 	'video/webm': 'webm',
+	'video/x-matroska': 'mkv',
+	'video/x-msvideo': 'avi',
 };
 
 /**
@@ -19,44 +21,55 @@ export function safeMediaFromMime(mimeType: string): { ext: string; contentType:
 	return { ext, contentType: key };
 }
 
-const IMAGE_MAGIC_BYTES: Array<{ signature: number[]; mime: string }> = [
-	{ signature: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], mime: 'image/png' },
-	{ signature: [0xff, 0xd8, 0xff], mime: 'image/jpeg' },
-	{ signature: [0x47, 0x49, 0x46, 0x38], mime: 'image/gif' },
-	{ signature: [0x52, 0x49, 0x46, 0x46], mime: 'image/webp' }, // RIFF....WEBP
-];
-
-const VIDEO_MAGIC_BYTES: Array<{ signature: number[]; mime: string }> = [
-	{ signature: [0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70], mime: 'video/mp4' }, // ....ftyp
-	{ signature: [0x1a, 0x45, 0xdf, 0xa3], mime: 'video/webm' }, // EBML
-];
-
 /**
  * Sniffs a file buffer's magic bytes and returns the detected MIME type,
  * or null if the content does not match a supported type.
  */
 export function sniffMediaMime(buffer: Buffer): string | null {
-	for (const img of IMAGE_MAGIC_BYTES) {
-		if (buffer.length >= img.signature.length && img.signature.every((b, i) => buffer[i] === b)) {
-			// RIFF prefix could be WAV; confirm the WEBP chunk marker at offset 8.
-			if (img.mime === 'image/webp') {
-				const webp = buffer.toString('latin1', 8, 12);
-				if (webp === 'WEBP') return 'image/webp';
-				continue;
-			}
-			return img.mime;
+	if (!buffer || buffer.length < 8) return null;
+
+	// 1. Images
+	// PNG: \x89PNG\r\n\x1a\n
+	if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+		return 'image/png';
+	}
+
+	// JPEG: \xff\xd8\xff
+	if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+		return 'image/jpeg';
+	}
+
+	// GIF: GIF87a or GIF89a
+	if (buffer.length >= 6 && buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) {
+		return 'image/gif';
+	}
+
+	// RIFF container: WEBP or AVI
+	if (buffer.length >= 12 && buffer.toString('latin1', 0, 4) === 'RIFF') {
+		const riffType = buffer.toString('latin1', 8, 12);
+		if (riffType === 'WEBP') return 'image/webp';
+		if (riffType === 'AVI ') return 'video/x-msvideo';
+	}
+
+	// 2. Videos
+	// MP4 / MOV / M4V: ISO Base Media File Format
+	// Byte 4..8 contains the box type (usually 'ftyp', 'moov', 'mdat', 'wide', or 'skip')
+	if (buffer.length >= 12) {
+		const boxType = buffer.toString('latin1', 4, 8);
+		if (boxType === 'ftyp') {
+			const majorBrand = buffer.toString('latin1', 8, 12);
+			if (majorBrand === 'qt  ') return 'video/quicktime';
+			return 'video/mp4';
+		}
+		if (boxType === 'moov' || boxType === 'mdat' || boxType === 'wide' || boxType === 'free' || boxType === 'skip') {
+			return 'video/mp4';
 		}
 	}
-	for (const vid of VIDEO_MAGIC_BYTES) {
-		if (buffer.length >= vid.signature.length && vid.signature.every((b, i) => buffer[i] === b)) {
-			if (vid.mime === 'video/mp4') {
-				// ftyp box followed by a known brand (isom/mp42/avc1/M4V ).
-				const brand = buffer.toString('latin1', 4, 8);
-				const brands = ['isom', 'mp42', 'avc1', 'M4V ', 'mp41', 'qt  '];
-				if (!brands.includes(brand)) continue;
-			}
-			return vid.mime;
-		}
+
+	// WebM / MKV: EBML Header 0x1A 0x45 0xDF 0xA3
+	if (buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+		return 'video/webm';
 	}
+
 	return null;
 }

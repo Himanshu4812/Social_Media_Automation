@@ -4,9 +4,15 @@ import { dbConnect } from '@/lib/db/mongoose';
 import { User } from '@/models/User';
 import { signJwtToken, AUTH_COOKIE_NAME } from '@/lib/auth/jwt';
 import { memoryStore } from '@/lib/db/memoryStore';
+import { checkRateLimit, clientIp } from '@/lib/security/rateLimit';
 
 export async function POST(req: NextRequest) {
 	try {
+		const rate = checkRateLimit(`signup:${clientIp(req)}`, 5, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Too many signup attempts. Please try again later.' }, { status: 429 });
+		}
+
 		const { email, password, companyName, name } = await req.json();
 
 		if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
@@ -27,7 +33,7 @@ export async function POST(req: NextRequest) {
 				return NextResponse.json({ error: 'User already exists with this email.' }, { status: 400 });
 			}
 
-			const salt = await bcrypt.genSalt(10);
+			const salt = await bcrypt.genSalt(12);
 			const passwordHash = await bcrypt.hash(password, salt);
 
 			const newUser = await User.create({
@@ -45,7 +51,7 @@ export async function POST(req: NextRequest) {
 				return NextResponse.json({ error: 'User already exists with this email.' }, { status: 400 });
 			}
 
-			const salt = await bcrypt.genSalt(10);
+			const salt = await bcrypt.genSalt(12);
 			const passwordHash = await bcrypt.hash(password, salt);
 			const memUser = memoryStore.createUser(cleanEmail, passwordHash, companyName || '', name || '');
 			userId = memUser.id;

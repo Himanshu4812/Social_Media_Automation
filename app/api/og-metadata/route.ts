@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getAuthSession } from '@/lib/auth/jwt';
+import { fetchSafe, readCappedBody } from '@/lib/security/ssrf';
+import { checkRateLimit, clientIp } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,14 +48,29 @@ function getMeta(html: string, property: string): string {
 }
 
 export async function GET(req: NextRequest) {
+	const session = await getAuthSession();
+	if (!session) {
+		return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+	}
+
+	const rate = checkRateLimit(`og-metadata:${clientIp(req)}`, 60, 60 * 1000);
+	if (!rate.ok) {
+		return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 });
+	}
+
 	const rawUrl = req.nextUrl.searchParams.get('url') || '';
-	if (!rawUrl) {
+	if (!rawUrl.trim()) {
 		return NextResponse.json({ error: 'Missing url parameter.' }, { status: 400 });
+	}
+
+	let normalizedUrl = rawUrl.trim();
+	if (!normalizedUrl.startsWith('http://') && !normalizedUrl.startsWith('https://')) {
+		normalizedUrl = `https://${normalizedUrl}`;
 	}
 
 	let target: URL;
 	try {
-		target = new URL(rawUrl);
+		target = new URL(normalizedUrl);
 	} catch {
 		return NextResponse.json({ error: 'Invalid URL.' }, { status: 400 });
 	}
@@ -65,19 +83,27 @@ export async function GET(req: NextRequest) {
 	}
 
 	try {
-		const res = await fetch(target.toString(), {
-			headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BrandStudio/1.0)' },
-			redirect: 'follow',
+		const res = await fetchSafe(target.toString(), {
+			headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 BrandStudio/1.0' },
 		});
 		if (!res.ok) {
-			return NextResponse.json({ error: `Failed to fetch URL (${res.status}).` }, { status: 502 });
+			// Even if HTTP fetch returns 403 or non-200, return clean domain title and favicon as fallback
+			const domainTitle = target.hostname.replace(/^www\./, '');
+			const favicon = `https://www.google.com/s2/favicons?domain=${target.hostname}&sz=256`;
+			return NextResponse.json({
+				title: domainTitle.charAt(0).toUpperCase() + domainTitle.slice(1),
+				description: `Explore content and stories from ${domainTitle}`,
+				image: favicon,
+				url: target.toString(),
+			});
 		}
-		const html = (await res.text()).slice(0, MAX_BODY);
+		const html = (await readCappedBody(res, MAX_BODY)).toString('utf-8');
 
 		const title =
 			getMeta(html, 'og:title') ||
 			getMeta(html, 'twitter:title') ||
-			decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+			decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '') ||
+			target.hostname.replace(/^www\./, '');
 
 		const description =
 			getMeta(html, 'og:description') ||
@@ -85,14 +111,33 @@ export async function GET(req: NextRequest) {
 			getMeta(html, 'twitter:description') ||
 			'';
 
-		const image =
+		let image =
 			getMeta(html, 'og:image') ||
 			getMeta(html, 'twitter:image') ||
+			getMeta(html, 'og:image:secure_url') ||
 			'';
 
-		return NextResponse.json({ title, description, image });
+		if (image) {
+			if (!image.startsWith('http://') && !image.startsWith('https://') && !image.startsWith('data:')) {
+				try {
+					image = new URL(image, target.origin).toString();
+				} catch {}
+			}
+		} else {
+			// Clean domain icon fallback
+			image = `https://www.google.com/s2/favicons?domain=${target.hostname}&sz=256`;
+		}
+
+		return NextResponse.json({ title, description, image, url: target.toString() });
 	} catch (err: any) {
-		console.error('[og-metadata] fetch failed:', err);
-		return NextResponse.json({ error: 'Failed to fetch URL.' }, { status: 502 });
+		console.warn('[og-metadata] fetch failed, providing fallback:', err?.message || err);
+		const domainTitle = target.hostname.replace(/^www\./, '');
+		const favicon = `https://www.google.com/s2/favicons?domain=${target.hostname}&sz=256`;
+		return NextResponse.json({
+			title: domainTitle.charAt(0).toUpperCase() + domainTitle.slice(1),
+			description: `Explore content from ${domainTitle}`,
+			image: favicon,
+			url: target.toString(),
+		});
 	}
 }

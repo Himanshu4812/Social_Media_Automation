@@ -7,6 +7,7 @@ import { publishToPlatform } from '@/lib/social/publisher';
 import { memoryStore } from '@/lib/db/memoryStore';
 import { apiCache, CACHE_TTL } from '@/lib/db/apiCache';
 import { saveMedia } from '@/lib/files/mediaStore';
+import { safeMediaFromMime } from '@/lib/security/media';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,10 +22,11 @@ async function saveBase64File(userId: string, media: string): Promise<string> {
 
 		const mimeType = match[1];
 		const base64Data = match[2];
-		const ext = mimeType.split('/')[1] || 'png';
+		const resolved = safeMediaFromMime(mimeType);
+		if (!resolved) throw new Error('Unsupported media type.');
 		const buffer = Buffer.from(base64Data, 'base64');
 
-		const saved = await saveMedia(buffer, ext, userId, { contentType: mimeType });
+		const saved = await saveMedia(buffer, resolved.ext, userId, { contentType: resolved.contentType });
 		return saved.url;
 	} catch (e) {
 		console.error('Failed to save base64 file:', e);
@@ -76,18 +78,20 @@ async function publishPostInBackground(post: any, userId: string, isMongo: boole
 
 		if (record) {
 			try {
-				const mediaType = post.format === 'reel' ? 'REEL' : post.format === 'story' ? 'STORY' : 'POST';
-				const isVideo = post.format === 'reel' || post.format === 'video' || post.format === 'short' || (post.format === 'story' && post.imageUrl && (post.imageUrl.includes('.mp4') || post.imageUrl.includes('.mov') || post.imageUrl.includes('.webm')));
+				const mediaType = 
+					post.format === 'reel' ? 'REEL' :
+					post.format === 'story' ? 'STORY' :
+					'POST';
 
 				// Attempt real live publishing
 				const result = await publishToPlatform(post.platform, {
 					accessToken: record.accessToken,
 					accountId: record.accountId,
 					caption: post.caption,
-					imageUrl: isVideo ? undefined : (post.imageUrl || undefined),
-					videoUrl: isVideo ? (post.imageUrl || undefined) : undefined,
-					mediaType: mediaType,
-					contentFormat: post.contentFormat || post.format,
+					imageUrl: post.imageUrl || undefined,
+					videoUrl: (post.format === 'reel' || post.format === 'video' || post.format === 'short') ? (post.videoUrl || post.imageUrl) : undefined,
+					mediaType,
+					contentFormat: post.format,
 					carouselImages: post.carouselImages,
 					linkUrl: post.linkUrl || post.link,
 					scopes: record.scopes,
@@ -158,11 +162,9 @@ async function publishPostInBackground(post: any, userId: string, isMongo: boole
 								accountId: record.accountId,
 								caption: post.caption,
 								imageUrl: post.imageUrl || undefined,
-								videoUrl: post.videoUrl || undefined,
-								mediaType: mediaType,
-								contentFormat: post.contentFormat || post.format,
-								carouselImages: post.carouselImages,
-								linkUrl: post.linkUrl || post.link,
+								videoUrl: (post.format === 'reel' || post.format === 'video' || post.format === 'short') ? post.imageUrl : undefined,
+								mediaType,
+								contentFormat: post.format,
 								scopes: record.scopes,
 							});
 							publishedUrl = result.postUrl || '';
@@ -228,11 +230,12 @@ export async function GET(req: NextRequest) {
 		try {
 			await dbConnect();
 			const query: Record<string, any> = { userId: session.userId };
-			// If not enrichStats and a platform filter is provided, filter by platform
 			if (!enrichStats && platformFilter) {
 				query.platform = platformFilter;
 			}
-			list = await ScheduledVideo.find(query).sort({ scheduledAt: 1 }).lean();
+			list = await ScheduledVideo.find(query)
+				.sort({ scheduledAt: 1 })
+				.lean();
 			isMongo = true;
 		} catch (dbErr) {
 			console.warn('MongoDB query failed; falling back to memory store:', dbErr);
@@ -241,6 +244,57 @@ export async function GET(req: NextRequest) {
 				.filter((p) => (!enrichStats && platformFilter ? p.platform === platformFilter : true))
 				.sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
 			isMongo = false;
+		}
+
+		// Auto-publish any due queued items. Each post is claimed atomically (compare-and-set)
+		// so concurrent publishers (background scheduler, cron tick, this GET) can never
+		// double-publish the same post. Publishing uses the full doc so media is included.
+		const now = new Date();
+		const duePosts = list.filter(
+			(post) => post.status === 'queued' && post.scheduledAt && new Date(post.scheduledAt) <= now
+		);
+
+		if (duePosts.length > 0) {
+			const publishTasks = duePosts.map((post) => {
+				post.status = 'sent';
+				post.postUrl = `/feed-preview?platform=${post.platform}&accountName=${encodeURIComponent(post.platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(post.caption.slice(0, 100))}`;
+
+				if (isMongo) {
+					return (async () => {
+						try {
+							const claimed = await ScheduledVideo.findOneAndUpdate(
+								{ _id: post._id, status: 'queued', scheduledAt: { $lte: now } },
+								{ $set: { status: 'sent', postUrl: post.postUrl } },
+								{ new: true }
+							);
+							if (claimed) {
+								await publishPostInBackground(claimed, session.userId, true);
+							}
+						} catch (bgErr) {
+							console.error('Background publish failed:', bgErr);
+						}
+					})();
+				} else {
+					memoryStore.updateScheduledPostStatus(session.userId, post._id, 'sent', post.postUrl);
+					return publishPostInBackground(post, session.userId, false);
+				}
+			});
+
+			// Await all due-post publishes so serverless doesn't freeze them mid-flight.
+			await Promise.allSettled(publishTasks);
+
+			// Refresh list with updated statuses
+			if (isMongo) {
+				try {
+					const query: Record<string, any> = { userId: session.userId };
+					if (!enrichStats && platformFilter) {
+						query.platform = platformFilter;
+					}
+					list = await ScheduledVideo.find(query)
+						.sort({ scheduledAt: 1 })
+						.lean();
+				} catch (_) {}
+			}
 		}
 
 		// If caller is a studio page (using ?platform=x), return simplified posts list
@@ -255,37 +309,6 @@ export async function GET(req: NextRequest) {
 			}));
 			return NextResponse.json({ posts: simplePosts });
 		}
-
-		// Auto-publish any due queued items (fire-and-forget — does NOT block the response)
-		const now = new Date();
-		const duePosts = list.filter(
-			(post) => post.status === 'queued' && new Date(post.scheduledAt) <= now
-		);
-
-		const publishTasks = duePosts.map((post) => {
-			post.status = 'sent';
-			post.postUrl = `/feed-preview?platform=${post.platform}&accountName=${encodeURIComponent(post.platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(post.caption.slice(0, 100))}`;
-
-			if (isMongo) {
-				return (async () => {
-					try {
-						await ScheduledVideo.updateOne(
-							{ _id: post._id },
-							{ $set: { status: 'sent', postUrl: post.postUrl } }
-						);
-						await publishPostInBackground(post, session.userId, true);
-					} catch (bgErr) {
-						console.error('Background publish failed:', bgErr);
-					}
-				})();
-			} else {
-				memoryStore.updateScheduledPostStatus(session.userId, post._id, 'sent', post.postUrl);
-				return publishPostInBackground(post, session.userId, false);
-			}
-		});
-
-		// Await all due-post publishes so serverless doesn't freeze them mid-flight.
-		await Promise.allSettled(publishTasks);
 
 		if (enrichStats) {
 			try {
@@ -308,6 +331,7 @@ export async function GET(req: NextRequest) {
 							'https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true',
 							{
 								headers: { Authorization: `Bearer ${ytRecord.accessToken}` },
+								signal: AbortSignal.timeout(5000),
 							}
 						);
 						if (channelRes.ok) {
@@ -318,6 +342,7 @@ export async function GET(req: NextRequest) {
 									`https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=${uploadsPlaylistId}&maxResults=15`,
 									{
 										headers: { Authorization: `Bearer ${ytRecord.accessToken}` },
+										signal: AbortSignal.timeout(5000),
 									}
 								);
 								if (playlistRes.ok) {
@@ -404,6 +429,7 @@ export async function GET(req: NextRequest) {
 							`https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${realYtIds.join(',')}`,
 							{
 								headers: { Authorization: `Bearer ${ytRecord.accessToken}` },
+								signal: AbortSignal.timeout(5000),
 							}
 						);
 
@@ -444,9 +470,10 @@ export async function GET(req: NextRequest) {
 							const mediaId = match ? match[1] : null;
 							if (mediaId && !mediaId.includes('demo') && !mediaId.includes('simulation') && !mediaId.includes('feed-preview')) {
 								try {
-									const statsRes = await fetch(
-										`https://graph.instagram.com/${mediaId}?fields=like_count,comments_count&access_token=${igRecord.accessToken}`
-									);
+const statsRes = await fetch(
+									`https://graph.instagram.com/${mediaId}?fields=like_count,comments_count&access_token=${igRecord.accessToken}`,
+									{ signal: AbortSignal.timeout(5000) }
+								);
 									if (statsRes.ok) {
 										const statsData = await statsRes.json();
 										post.instagramStats = {
@@ -487,27 +514,34 @@ export async function POST(req: NextRequest) {
 		const body = await req.json();
 		const platform = body?.platform || 'youtube';
 		const caption = body?.caption || '';
-		const incomingMedia = body?.imageUrl || body?.videoUrl || '';
-		const imageUrl = await saveBase64File(session.userId, incomingMedia);
+		const imageUrl = await saveBase64File(session.userId, body?.imageUrl || '');
 		const format = body?.format || 'video';
 		const publishOption = body?.publishOption || 'next_available'; // 'next_available' | 'prioritize' | 'now' | 'custom'
 		const customDate = body?.customDate ? new Date(body.customDate) : null;
-
-		const isStory = format === 'story' || body?.contentFormat === 'story';
-		if (!caption.trim() && !isStory) {
-			return NextResponse.json({ error: 'Caption is required.' }, { status: 400 });
+		const hasMedia = !!imageUrl || !!body?.videoUrl || (Array.isArray(body?.carouselImages) && body.carouselImages.length > 0) || !!body?.documentDataUrl || !!body?.videoDataUrl || !!body?.linkUrl || !!body?.link;
+		if (!caption.trim() && !hasMedia) {
+			return NextResponse.json({ error: 'Caption or media/link is required.' }, { status: 400 });
 		}
 
 		// Retrieve all existing scheduled posts for calculating slots
 		let isMongo = true;
 		let existingPosts: any[] = [];
+		let accountName = body?.accountName || '';
 		try {
 			await dbConnect();
 			existingPosts = await ScheduledVideo.find({ userId: session.userId, status: 'queued' }).lean();
+			if (!accountName) {
+				const acc = await SocialAccount.findOne({ userId: session.userId, platform, connected: true }).lean();
+				if (acc) accountName = acc.accountName;
+			}
 		} catch (dbErr) {
 			console.warn('MongoDB unavailable during schedule POST; using memory store:', dbErr);
 			isMongo = false;
 			existingPosts = memoryStore.getScheduledPosts(session.userId).filter((p) => p.status === 'queued');
+			if (!accountName) {
+				const memAcc = memoryStore.socialAccounts.find((a: any) => a.userId === session.userId && a.platform === platform && a.connected);
+				if (memAcc) accountName = memAcc.accountName;
+			}
 		}
 		const existingDates = existingPosts.map(p => new Date(p.scheduledAt));
 
@@ -519,7 +553,7 @@ export async function POST(req: NextRequest) {
 		if (publishOption === 'now') {
 			scheduledAt = new Date();
 			status = 'sent';
-			postUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(caption.slice(0, 100))}`;
+			postUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(accountName || platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(caption.slice(0, 100))}`;
 		} else if (publishOption === 'prioritize') {
 			// Set date to earliest slot tomorrow
 			const tomorrow = new Date();
@@ -527,9 +561,6 @@ export async function POST(req: NextRequest) {
 			tomorrow.setHours(8, 30, 0, 0);
 			scheduledAt = tomorrow;
 		} else if (publishOption === 'custom' && customDate) {
-			if (customDate.getTime() <= Date.now() - 30 * 1000) {
-				return NextResponse.json({ error: 'Cannot schedule a post in the past. Please select a future date and time.' }, { status: 400 });
-			}
 			scheduledAt = customDate;
 		} else {
 			// next_available (default)
@@ -555,6 +586,7 @@ export async function POST(req: NextRequest) {
 			createdPost = await ScheduledVideo.create({
 				userId: session.userId,
 				platform,
+				accountName: accountName || (platform === 'facebook' ? 'Facebook Page' : platform.toUpperCase()),
 				caption,
 				imageUrl,
 				format,
@@ -580,6 +612,7 @@ export async function POST(req: NextRequest) {
 		} else {
 			createdPost = memoryStore.addScheduledPost(session.userId, {
 				platform,
+				accountName: accountName || (platform === 'facebook' ? 'Facebook Page' : platform.toUpperCase()),
 				caption,
 				imageUrl,
 				format,

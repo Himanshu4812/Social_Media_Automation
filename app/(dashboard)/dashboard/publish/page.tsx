@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useSocialAccounts } from '@/lib/hooks/useSocialAccounts';
 import {
 	List,
 	CalendarDays,
@@ -30,7 +31,30 @@ import {
 	FileText,
 	MessageSquare,
 	LayoutGrid,
+	Check,
+	AlertCircle,
+	X,
 } from 'lucide-react';
+
+function Toast({ message, onClose }: { message: string; onClose: () => void }) {
+	useEffect(() => {
+		const t = setTimeout(onClose, 5000);
+		return () => clearTimeout(t);
+	}, [onClose]);
+
+	const isError = message.toLowerCase().includes('error') || message.toLowerCase().includes('failed') || message.toLowerCase().includes('unable');
+	return (
+		<div className={`fixed bottom-5 right-5 z-[99999] flex items-center space-x-3 px-5 py-3.5 rounded-2xl shadow-2xl text-sm font-semibold border animate-slide-up backdrop-blur-xl ${
+			isError
+				? 'bg-red-50 text-red-700 border-red-200 shadow-red-100'
+				: 'bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100 border-slate-200 dark:border-zinc-800 shadow-slate-100'
+		}`}>
+			{isError ? <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0" /> : <Check className="w-4 h-4 text-emerald-500 flex-shrink-0" />}
+			<span>{message}</span>
+			<button onClick={onClose} className="ml-2 text-slate-400 hover:text-slate-600"><X className="w-3.5 h-3.5" /></button>
+		</div>
+	);
+}
 
 interface ScheduledItem {
 	_id: string;
@@ -60,6 +84,14 @@ const PLATFORM_META: Record<string, { label: string; icon: any; color: string; a
 	instagram: { label: 'Instagram', icon: Instagram, color: 'text-pink-600', accent: '#E1306C' },
 };
 
+const PLATFORM_STUDIO_PATH: Record<string, string> = {
+	linkedin: '/dashboard/linkedin',
+	x: '/dashboard/x',
+	instagram: '/dashboard/instagram',
+	facebook: '/dashboard/facebook',
+	youtube: '/dashboard/youtube',
+};
+
 const getPublishOptionLabel = (option: string) => {
 	switch (option) {
 		case 'prioritize': return 'Prioritize';
@@ -76,14 +108,74 @@ const SLOT_HOURS = [
 	{ hour: 17, minute: 30, label: '17:30' },
 ];
 
+// Routes a "New Post / Compose Post" action to the right studio:
+// 0 connected -> generic content studio; 1 connected -> that platform's studio;
+// 2+ connected -> dropdown of connected platforms.
+function ComposeStudioLink({
+	connectedAccounts,
+	className,
+	children,
+}: {
+	connectedAccounts: any[];
+	className?: string;
+	children: React.ReactNode;
+}) {
+	const [open, setOpen] = useState(false);
+	const single = connectedAccounts.length === 1 ? connectedAccounts[0] : null;
+	const target = single ? PLATFORM_STUDIO_PATH[single.platform] || '/dashboard/create' : '/dashboard/create';
+
+	if (connectedAccounts.length > 1) {
+		return (
+			<div className="relative">
+				<button type="button" onClick={() => setOpen(!open)} className={className}>
+					{children}
+				</button>
+				{open && (
+					<div
+						onClick={(e) => e.stopPropagation()}
+						className="absolute right-0 top-full mt-2 w-56 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-xl p-2 z-50 animate-fade-in"
+					>
+						<h3 className="text-xs font-bold text-slate-500 dark:text-zinc-400 mb-2 px-2 uppercase tracking-wider">Choose platform</h3>
+						<div className="space-y-1">
+							{connectedAccounts.map((acc) => {
+								const meta = PLATFORM_META[acc.platform];
+								const PlatformIcon = meta?.icon || Globe;
+								return (
+									<Link
+										key={acc.platform}
+										href={PLATFORM_STUDIO_PATH[acc.platform] || '/dashboard/create'}
+										className="w-full flex items-center space-x-3 px-3 py-2 text-sm text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 rounded-xl transition-colors"
+									>
+										<PlatformIcon className="w-4 h-4" style={{ color: meta?.accent }} />
+										<span className="font-semibold">{meta?.label || acc.platform}</span>
+									</Link>
+								);
+							})}
+						</div>
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	return (
+		<Link href={target} className={className}>
+			{children}
+		</Link>
+	);
+}
+
 export default function PublishQueuePage() {
 	const router = useRouter();
+	const { accounts: rawAccounts } = useSocialAccounts();
+	const connectedAccounts = rawAccounts.filter((acc) => acc.platform !== 'x' && acc.platform !== 'twitter');
 	const [activeTab, setActiveTab] = useState<'queue' | 'drafts' | 'sent'>('queue');
 	const [posts, setPosts] = useState<ScheduledItem[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [deletingId, setDeletingId] = useState<string | null>(null);
 	const [activeDropdownId, setActiveDropdownId] = useState<string | null>(null);
 	const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
+	const [notification, setNotification] = useState<string | null>(null);
 	
 	const [currentWeekStart, setCurrentWeekStart] = useState(() => {
 		const d = new Date();
@@ -169,6 +261,7 @@ export default function PublishQueuePage() {
 			});
 			if (res.ok) {
 				setPosts((prev) => prev.filter((p) => p._id !== id));
+				setNotification('🗑️ Post removed from schedule.');
 			}
 		} catch (err) {
 			console.error('Delete post failed:', err);
@@ -186,9 +279,16 @@ export default function PublishQueuePage() {
 			});
 			if (res.ok) {
 				fetchQueue(false);
+				if (action === 'publish_now') {
+					setNotification('🎉 Post published successfully! Moved to Sent tab.');
+				} else if (action === 'move_to_drafts') {
+					setNotification('📝 Post moved to Drafts.');
+				} else if (action === 'duplicate') {
+					setNotification('📋 Post duplicated successfully.');
+				}
 			} else {
 				const data = await res.json();
-				alert(data.error || `Failed to perform action: ${action}`);
+				setNotification(data.error || `Failed to perform action: ${action}`);
 			}
 		} catch (err) {
 			console.error(`Action ${action} failed:`, err);
@@ -237,6 +337,8 @@ export default function PublishQueuePage() {
 
 	return (
 		<div className="p-8 max-w-5xl mx-auto min-h-screen text-slate-800 dark:text-zinc-100">
+			{notification && <Toast message={notification} onClose={() => setNotification(null)} />}
+
 			{/* Top Header */}
 			<div className="flex items-center justify-between mb-8">
 				<div className="flex items-center space-x-3">
@@ -277,39 +379,42 @@ export default function PublishQueuePage() {
 							<span>Calendar</span>
 						</button>
 					</div>
-					<Link href="/dashboard/facebook" className="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-lg font-bold text-sm flex items-center space-x-1.5 transition-colors shadow-sm shadow-violet-500/10">
+					<ComposeStudioLink
+						connectedAccounts={connectedAccounts}
+						className="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-lg font-bold text-sm flex items-center space-x-1.5 transition-colors shadow-sm shadow-violet-500/10"
+					>
 						<Plus className="w-4 h-4" />
 						<span>New Post</span>
-					</Link>
+					</ComposeStudioLink>
 				</div>
 			</div>
 
 			{/* Main Content Area */}
 			{viewMode === 'calendar' ? (
-				<div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm overflow-hidden animate-fade-in text-slate-800">
+				<div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 shadow-sm overflow-hidden animate-fade-in text-slate-800 dark:text-zinc-100">
 					{/* Calendar Navigation Row */}
-					<div className="flex flex-wrap items-center justify-between gap-4 mb-6 border-b border-slate-100 pb-5">
+					<div className="flex flex-wrap items-center justify-between gap-4 mb-6 border-b border-slate-100 dark:border-zinc-800 pb-5">
 						<div className="flex items-center space-x-3">
-							<button onClick={handlePrevWeek} className="p-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-500 hover:text-slate-800 transition-colors cursor-pointer font-bold text-sm">
+							<button onClick={handlePrevWeek} className="p-2 border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 rounded-xl text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors cursor-pointer font-bold text-sm">
 								&larr;
 							</button>
-							<button onClick={handleNextWeek} className="p-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-500 hover:text-slate-800 transition-colors cursor-pointer font-bold text-sm">
+							<button onClick={handleNextWeek} className="p-2 border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 rounded-xl text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors cursor-pointer font-bold text-sm">
 								&rarr;
 							</button>
-							<span className="text-base font-extrabold text-slate-800 px-1 select-none">
+							<span className="text-base font-extrabold text-slate-800 dark:text-zinc-100 px-1 select-none">
 								{currentWeekStart.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
 							</span>
-							<button onClick={handleToday} className="px-3.5 py-1.5 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 transition-colors cursor-pointer">
+							<button onClick={handleToday} className="px-3.5 py-1.5 border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 transition-colors cursor-pointer">
 								Today
 							</button>
 						</div>
 					</div>
 
 					{/* Weekly Grid */}
-					<div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-						<div className="min-w-[980px] grid grid-cols-8 divide-x divide-slate-100">
+					<div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
+						<div className="min-w-[980px] grid grid-cols-8 divide-x divide-slate-100 dark:divide-zinc-800">
 							{/* Time Label Column Header */}
-							<div className="p-4 bg-slate-50/70 border-b border-slate-150 text-xs font-black text-slate-400 text-center select-none">
+							<div className="p-4 bg-slate-50/70 dark:bg-zinc-850/50 border-b border-slate-150 dark:border-zinc-800 text-xs font-black text-slate-400 dark:text-zinc-500 text-center select-none">
 								Time
 							</div>
 							{/* Day Headers */}
@@ -318,14 +423,14 @@ export default function PublishQueuePage() {
 								return (
 									<div
 										key={day.toDateString()}
-										className={`p-4 bg-slate-50/70 border-b border-slate-150 text-center flex flex-col items-center justify-center relative ${
+										className={`p-4 bg-slate-50/70 dark:bg-zinc-850/50 border-b border-slate-150 dark:border-zinc-800 text-center flex flex-col items-center justify-center relative ${
 											isToday ? 'after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-violet-600' : ''
 										}`}
 									>
-										<span className={`text-[10px] uppercase tracking-wider font-extrabold ${isToday ? 'text-violet-600' : 'text-slate-400'}`}>
+										<span className={`text-[10px] uppercase tracking-wider font-extrabold ${isToday ? 'text-violet-600 dark:text-violet-400' : 'text-slate-400 dark:text-zinc-500'}`}>
 											{day.toLocaleDateString('en-US', { weekday: 'short' })}
 										</span>
-										<span className={`text-base font-black mt-0.5 ${isToday ? 'text-violet-600' : 'text-slate-700'}`}>
+										<span className={`text-base font-black mt-0.5 ${isToday ? 'text-violet-600 dark:text-violet-400' : 'text-slate-700 dark:text-zinc-300'}`}>
 											{day.getDate()}
 										</span>
 									</div>
@@ -338,7 +443,7 @@ export default function PublishQueuePage() {
 								return (
 									<React.Fragment key={hour}>
 										{/* Time Label */}
-										<div className="p-3 border-t border-slate-100 bg-slate-50/20 text-[10px] font-bold text-slate-400 text-center flex items-center justify-center select-none">
+										<div className="p-3 border-t border-slate-100 dark:border-zinc-800 bg-slate-50/20 dark:bg-zinc-850/20 text-[10px] font-bold text-slate-400 dark:text-zinc-500 text-center flex items-center justify-center select-none">
 											{displayHour}
 										</div>
 										{/* Days cells */}
@@ -353,7 +458,7 @@ export default function PublishQueuePage() {
 											return (
 												<div
 													key={day.toDateString() + '_' + hour}
-													className="p-2.5 border-t border-slate-100 bg-transparent hover:bg-slate-50/40 relative min-h-[140px] flex flex-col gap-2 group/cell transition-colors"
+													className="p-2.5 border-t border-slate-100 dark:border-zinc-800 bg-transparent hover:bg-slate-50/40 dark:hover:bg-zinc-850/40 relative min-h-[140px] flex flex-col gap-2 group/cell transition-colors"
 												>
 													{cellPosts.map((post) => {
 														const postTime = new Date(post.scheduledAt).toLocaleTimeString('en-US', {
@@ -361,7 +466,9 @@ export default function PublishQueuePage() {
 															minute: '2-digit',
 															hour12: false,
 														});
-														const isVideo = post.platform === 'youtube' || post.format === 'video' || post.format === 'short';
+														const meta = PLATFORM_META[post.platform] || { label: post.platform, icon: Globe, color: 'text-slate-600', accent: '#6366f1' };
+														const PlatformIcon = meta.icon || Globe;
+														const isVideo = post.platform === 'youtube' || post.format === 'video' || post.format === 'short' || post.format === 'reel';
 														let titleText = '';
 														let descText = post.caption;
 														if (isVideo && post.caption.includes('\n\n')) {
@@ -374,25 +481,27 @@ export default function PublishQueuePage() {
 															<div
 																key={post._id}
 																onClick={() => {
-																	if (isVideo) {
-																		router.push(`/dashboard/youtube?title=${encodeURIComponent(titleText || post.caption)}&description=${encodeURIComponent(descText)}`);
+																	if (post.postUrl) {
+																		window.open(post.postUrl, '_blank');
+																	} else if (PLATFORM_STUDIO_PATH[post.platform]) {
+																		router.push(PLATFORM_STUDIO_PATH[post.platform]);
 																	} else {
 																		router.push(`/dashboard/create?id=${post._id}`);
 																	}
 																}}
-																className="p-2.5 bg-white border border-slate-200 hover:border-violet-400 hover:shadow-md rounded-xl flex flex-col gap-2 shadow-xs transition-all cursor-pointer active:scale-98 select-none"
-																title="Click to edit post"
+																className="p-2.5 bg-white dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750 hover:border-violet-400 hover:shadow-md rounded-xl flex flex-col gap-2 shadow-xs transition-all cursor-pointer active:scale-98 select-none"
+																title={post.postUrl ? 'Click to view live post' : 'Click to open in studio'}
 															>
 																{/* Top Row: Time, Platform Icon & Status */}
 																<div className="flex items-center justify-between gap-1.5">
-																	<div className="flex items-center space-x-1">
-																		<div className="w-4 h-4 rounded bg-red-650 flex items-center justify-center text-white flex-shrink-0">
-																			<Youtube className="w-2.5 h-2.5" />
+																	<div className="flex items-center space-x-1.5">
+																		<div className="w-4.5 h-4.5 rounded-md flex items-center justify-center flex-shrink-0" style={{ backgroundColor: `${meta.accent}18` }}>
+																			<PlatformIcon className="w-3 h-3" style={{ color: meta.accent }} />
 																		</div>
-																		<span className="text-[9px] font-black text-slate-500">{postTime}</span>
+																		<span className="text-[9px] font-black text-slate-500 dark:text-zinc-400">{postTime}</span>
 																	</div>
 																	<span className={`text-[8px] font-extrabold px-1.5 py-0.5 rounded-full uppercase tracking-wider ${
-																		post.status === 'sent' ? 'bg-emerald-50 text-emerald-600 border border-emerald-200/50' : 'bg-amber-50 text-amber-600 border border-amber-200/50'
+																		post.status === 'sent' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200/50' : 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-200/50'
 																	}`}>
 																		{post.status}
 																	</span>
@@ -401,16 +510,16 @@ export default function PublishQueuePage() {
 																{/* Middle Row: Content & Media Preview */}
 																<div className="flex items-start gap-2 justify-between">
 																	<div className="flex-1 min-w-0">
-																		<p className="text-[10px] font-bold text-slate-800 line-clamp-2 leading-snug">
+																		<p className="text-[10px] font-bold text-slate-800 dark:text-zinc-200 line-clamp-2 leading-snug">
 																			{titleText || post.caption}
 																		</p>
-																		<p className="text-[9px] font-semibold text-slate-450 line-clamp-1 mt-0.5">
+																		<p className="text-[9px] font-semibold text-slate-450 dark:text-zinc-400 line-clamp-1 mt-0.5">
 																			{descText}
 																		</p>
 																	</div>
 
 																	{post.imageUrl && (
-																		<div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-155 bg-slate-50 flex-shrink-0 relative flex items-center justify-center">
+																		<div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-150 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 flex-shrink-0 relative flex items-center justify-center">
 																			{isVideo || post.imageUrl.startsWith('data:video/') || post.imageUrl.endsWith('.mp4') || post.imageUrl.endsWith('.mov') || post.imageUrl.endsWith('.webm') ? (
 																				<>
 																					<video src={post.imageUrl} className="w-full h-full object-cover" muted />
@@ -526,10 +635,13 @@ export default function PublishQueuePage() {
 								</div>
 								<h3 className="font-extrabold text-slate-800 text-lg">No posts in this queue</h3>
 								<p className="text-slate-400 text-xs mt-1 max-w-xs font-semibold">Your schedule is empty. Generate content with AI to fill your pipeline.</p>
-								<Link href="/dashboard/facebook" className="mt-5 inline-flex items-center space-x-2 bg-violet-600 hover:bg-violet-750 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-all shadow-md">
-									<Plus className="w-4 h-4" />
-									<span>Compose Post</span>
-								</Link>
+								<ComposeStudioLink
+								connectedAccounts={connectedAccounts}
+								className="mt-5 inline-flex items-center space-x-2 bg-violet-600 hover:bg-violet-750 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-all shadow-md"
+							>
+								<Plus className="w-4 h-4" />
+								<span>Compose Post</span>
+							</ComposeStudioLink>
 							</div>
 						) : (
 							groupedDays.map(([dayLabel, dayGroup]) => {
@@ -574,13 +686,13 @@ export default function PublishQueuePage() {
 
 														{/* Card Body Container */}
 														<div className="flex-1 flex flex-col gap-0">
-															<div className={`bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-xs flex gap-5 hover:shadow-md transition-shadow relative overflow-hidden ${
+															<div className={`bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-5 shadow-xs flex gap-5 hover:shadow-md transition-shadow relative ${
 																activeTab === 'sent' ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'
 															}`}>
 																{/* Profile Avatar */}
 																<div className="relative w-9 h-9 flex-shrink-0">
-																	<div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750 flex items-center justify-center text-slate-450 dark:text-zinc-400 select-none">
-																		{post.accountName ? post.accountName.slice(0, 2).toUpperCase() : 'YT'}
+																	<div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-750 flex items-center justify-center text-xs font-black text-slate-600 dark:text-zinc-300 select-none">
+																		{post.accountName ? post.accountName.slice(0, 2).toUpperCase() : (post.platform === 'facebook' ? 'FB' : post.platform === 'instagram' ? 'IG' : post.platform === 'linkedin' ? 'LI' : post.platform === 'x' ? 'X' : 'YT')}
 																	</div>
 																	<div className="absolute -bottom-1 -right-1 w-4.5 h-4.5 rounded-full bg-white dark:bg-zinc-900 border border-slate-150 dark:border-zinc-800 flex items-center justify-center shadow-xs">
 																		<PlatformIcon className="w-2.5 h-2.5" style={{ color: Meta?.accent }} />

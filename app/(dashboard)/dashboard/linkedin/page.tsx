@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -18,6 +19,7 @@ import {
 	Plus,
 	X,
 	Check,
+	CalendarDays,
 	Clock,
 	AlertCircle,
 	Download,
@@ -39,6 +41,7 @@ import {
 	MessageSquare,
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface LinkedInAccount {
 	accountId: string;
@@ -79,8 +82,8 @@ const getPublishOptionLabel = (option: string) => {
 	switch (option) {
 		case 'prioritize': return 'Prioritize';
 		case 'next_available': return 'Next Available';
-		case 'now': return 'Publish Now';
-		default: return 'Custom';
+		case 'now': return 'Now';
+		default: return 'Set Date & Time';
 	}
 };
 
@@ -152,7 +155,9 @@ export default function LinkedInStudioPage() {
 	});
 	const [isSchedMenuOpen, setIsSchedMenuOpen] = useState(false);
 	const schedMenuRef = useRef<HTMLDivElement>(null);
-	const [schedMenuSubView, setSchedMenuSubView] = useState<'options' | 'calendar'>('options');
+	const [isCalendlyOpen, setIsCalendlyOpen] = useState(false);
+	const [activeTimeSlot, setActiveTimeSlot] = useState<string | null>(null);
+	const [isMounted, setIsMounted] = useState(false);
 	
 	// Calendar helpers
 	const [calMonth, setCalMonth] = useState<number>(() => new Date().getMonth());
@@ -186,10 +191,10 @@ export default function LinkedInStudioPage() {
 		return () => document.removeEventListener('mousedown', handleClickOutside);
 	}, []);
 
-	// Sync subview when closing
+	// Mounted flag for portal rendering (prevents hydration mismatch)
 	useEffect(() => {
-		if (!isSchedMenuOpen) setSchedMenuSubView('options');
-	}, [isSchedMenuOpen]);
+		setIsMounted(true);
+	}, []);
 
 	// Load account and history
 	useEffect(() => {
@@ -262,6 +267,7 @@ export default function LinkedInStudioPage() {
 			} else if (data.demo) {
 				setConnectedAccount({ accountId: 'demo_linkedin', accountName: 'LinkedIn Demo', connected: true });
 				showToast('Connected in Demo Mode!');
+				notifyAccountsChanged();
 			} else {
 				showToast(data.error || 'Failed to start connection.');
 			}
@@ -271,9 +277,12 @@ export default function LinkedInStudioPage() {
 
 	const handleDisconnect = async () => {
 		try {
-			await fetch('/api/social/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'linkedin' }) });
-			setConnectedAccount(null);
-			showToast('LinkedIn account disconnected.');
+			const res = await fetch('/api/social/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'linkedin' }) });
+			if (res.ok) {
+				setConnectedAccount(null);
+				showToast('LinkedIn account disconnected.');
+				notifyAccountsChanged();
+			}
 		} catch { showToast('Failed to disconnect.'); }
 	};
 
@@ -620,25 +629,29 @@ export default function LinkedInStudioPage() {
 	};
 
 	const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-	const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-	const firstDayIndex = new Date(calYear, calMonth, 1).getDay();
 
-	const handleDateSelect = (day: number) => {
-		const newDate = new Date(calYear, calMonth, day);
-		setSelectedDate(newDate);
-	};
-
-	const handleSaveCustomDate = () => {
-		const targetDate = new Date(selectedDate);
-		targetDate.setHours(parseInt(timeHours), parseInt(timeMinutes), 0, 0);
-		setCustomSchedDate(targetDate.toISOString());
+	const handleCalendlyPublish = (hours: number, minutes: number) => {
+		const finalDate = new Date(selectedDate.getTime());
+		finalDate.setHours(hours, minutes, 0, 0);
+		setCustomSchedDate(finalDate.toISOString());
 		setSchedOption('custom');
-		setIsSchedMenuOpen(false);
-		showToast(`📅 Set custom scheduling time: ${targetDate.toLocaleString()}`);
+		setIsCalendlyOpen(false);
+		showToast(`📅 Scheduled for ${finalDate.toLocaleString()}`);
 	};
 
 	return (
 		<div className="p-8 max-w-6xl mx-auto space-y-8 animate-fade-in pb-16 text-slate-800">
+			{/* Style injections for shine / glow effects */}
+			<style>{`
+				@keyframes shine { 100% { transform: translateX(100%); } }
+				.animate-shine { animation: shine 1.8s infinite; }
+				@keyframes pulse-glow {
+					0%, 100% { box-shadow: 0 4px 10px 0 rgba(37, 99, 235, 0.3); }
+					50% { box-shadow: 0 4px 16px 5px rgba(37, 99, 235, 0.45); }
+				}
+				.animate-pulse-glow:not(:disabled) { animation: pulse-glow 2s infinite ease-in-out; }
+			`}</style>
+
 			{/* Toast Notifications */}
 			{notification && <Toast message={notification} onClose={() => setNotification(null)} />}
 
@@ -960,7 +973,7 @@ export default function LinkedInStudioPage() {
 					</div>
 
 					{/* Publishing / Scheduling Controls */}
-					<div className="bg-slate-900 rounded-2xl p-6 text-white shadow-xl space-y-5">
+					<div className="bg-white rounded-2xl p-6 text-white shadow-xl space-y-5">
 						<div className="flex items-center justify-between">
 							<div className="space-y-1">
 								<h3 className="font-extrabold text-sm tracking-tight">Publisher Control Panel</h3>
@@ -985,102 +998,129 @@ export default function LinkedInStudioPage() {
 							</div>
 						)}
 
-						<div className="flex items-center space-x-3 pt-2">
-							{/* Schedule dropdown block */}
+						<div className="flex items-stretch pt-2">
+							{/* Schedule dropdown block — YouTube-style trigger */}
 							<div className="relative" ref={schedMenuRef}>
-								<button onClick={() => setIsSchedMenuOpen(!isSchedMenuOpen)}
-									className="h-10 px-4 bg-slate-800 hover:bg-slate-750 border border-slate-700 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all">
-									<Clock className="w-4 h-4 text-blue-400" />
-									<span className="capitalize">{getPublishOptionLabel(schedOption)}</span>
-									{schedOption === 'custom' && <span className="text-[10px] text-slate-400">({new Date(customSchedDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})</span>}
-								</button>
+								<div className="relative group/tooltip">
+									{/* Tooltip Popup on Hover */}
+									<div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-slate-800 text-white text-[10px] font-bold px-2 py-1 rounded shadow-md pointer-events-none opacity-0 group-hover/tooltip:opacity-100 transition-opacity whitespace-nowrap z-50">
+										When to Post
+									</div>
 
+									<button onClick={() => setIsSchedMenuOpen(!isSchedMenuOpen)}
+										className="flex items-center space-x-1 px-3 py-3 border border-slate-200 rounded-l-xl bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50 transition-colors shadow-xs z-10 h-11">
+										<CalendarDays className="w-3.5 h-3.5 text-slate-400" />
+										<span>{getPublishOptionLabel(schedOption)}</span>
+									</button>
+								</div>
+
+								{/* Dropdown Options List */}
 								{isSchedMenuOpen && (
-									<div className="absolute bottom-full left-0 mb-2 w-80 bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-fade-in">
-										{schedMenuSubView === 'options' ? (
-											<div className="p-4 space-y-3">
-												<p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Publish Timing</p>
-												<div className="space-y-1.5">
-													{[
-														{ id: 'now' as const, title: 'Publish Now', desc: 'Post immediately to your feed' },
-														{ id: 'next_available' as const, title: 'Next Available Slot', desc: 'Queue for next empty scheduler time slot' },
-														{ id: 'prioritize' as const, title: 'Prioritize Queue', desc: 'Place at front of upcoming posts queue' },
-													].map(o => (
-														<button key={o.id} onClick={() => { setSchedOption(o.id); setIsSchedMenuOpen(false); }}
-															className={`w-full text-left p-2.5 rounded-xl border text-xs transition-all flex flex-col ${
-																schedOption === o.id ? 'border-blue-600 bg-blue-50/50 text-blue-900 font-bold' : 'border-slate-100 hover:bg-slate-50 text-slate-600'
-															}`}>
-															<span>{o.title}</span>
-															<span className="text-[9px] text-slate-400 font-normal mt-0.5">{o.desc}</span>
-														</button>
-													))}
-													<button onClick={() => setSchedMenuSubView('calendar')}
-														className="w-full text-left p-2.5 rounded-xl border border-slate-100 hover:bg-slate-50 text-xs text-slate-600 flex items-center justify-between">
-														<span className="font-semibold text-slate-700">Set Custom Date & Time</span>
-														<ChevronRight className="w-4 h-4 text-slate-400" />
-													</button>
-												</div>
-											</div>
-										) : (
-											<div className="p-4 space-y-4">
-												<div className="flex items-center justify-between border-b border-slate-100 pb-2">
-													<button onClick={() => setSchedMenuSubView('options')} className="text-slate-400 hover:text-slate-600 p-1"><ChevronLeft className="w-4 h-4" /></button>
-													<span className="text-xs font-bold text-slate-800">Custom Date & Time</span>
-													<div className="w-6" />
-												</div>
-
-												{/* Calendar Grid */}
-												<div className="space-y-3">
-													<div className="flex items-center justify-between px-1">
-														<span className="text-xs font-bold text-slate-700">{monthNames[calMonth]} {calYear}</span>
-														<div className="flex space-x-1">
-															<button onClick={handlePrevMonth} className="p-1 hover:bg-slate-100 rounded text-slate-500"><ChevronLeft className="w-3.5 h-3.5" /></button>
-															<button onClick={handleNextMonth} className="p-1 hover:bg-slate-100 rounded text-slate-500"><ChevronRight className="w-3.5 h-3.5" /></button>
-														</div>
-													</div>
-
-													<div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">
-														{['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(d => <span key={d}>{d}</span>)}
-													</div>
-
-													<div className="grid grid-cols-7 gap-1">
-														{Array(firstDayIndex).fill(null).map((_, idx) => <div key={`empty-${idx}`} />)}
-														{Array(daysInMonth).fill(null).map((_, idx) => {
-															const d = idx + 1;
-															const isSelected = selectedDate.getDate() === d && selectedDate.getMonth() === calMonth && selectedDate.getFullYear() === calYear;
-															return (
-																<button key={d} onClick={() => handleDateSelect(d)}
-																	className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center mx-auto transition-all ${
-																		isSelected ? 'bg-blue-600 text-white shadow-md' : 'text-slate-700 hover:bg-slate-150'
-																	}`}>
-																	{d}
-																</button>
-															);
-														})}
+									<div className="absolute bottom-full left-0 mb-3 w-80 bg-neutral-900 border border-neutral-800 rounded-2xl shadow-2xl p-4 z-[99] text-xs text-slate-100 animate-scale-in">
+										<div className="space-y-2">
+											{/* Next Available option */}
+											<button
+												onClick={() => { setSchedOption('next_available'); setIsSchedMenuOpen(false); }}
+												className={`w-full flex items-center justify-between p-3.5 rounded-xl transition-all text-left border ${
+													schedOption === 'next_available'
+														? 'bg-emerald-950/40 text-emerald-100 border-emerald-700/40'
+														: 'hover:bg-neutral-800 border-transparent'
+												}`}
+											>
+												<div className="flex items-start space-x-3">
+													{schedOption === 'next_available' ? (
+														<Check className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+													) : (
+														<div className="w-4 h-4 flex-shrink-0" />
+													)}
+													<div>
+														<p className="font-extrabold text-sm text-slate-100">Next Available</p>
+														<p className="text-[11px] text-slate-400 font-semibold mt-0.5">Use the next available posting slot in your queue.</p>
 													</div>
 												</div>
-
-												{/* Time select */}
-												<div className="flex items-center justify-center space-x-2 pt-2 border-t border-slate-100">
-													<div className="flex items-center space-x-1 bg-slate-100 rounded-lg p-1.5 text-xs font-bold">
-														<input type="text" maxLength={2} value={timeHours} onChange={(e) => setTimeHours(e.target.value.replace(/[^0-9]/g, ''))} onBlur={() => { let num = parseInt(timeHours); if (isNaN(num) || num < 0 || num > 23) setTimeHours('13'); else setTimeHours(num.toString().padStart(2, '0')); }} className="bg-transparent w-8 text-center focus:outline-none" />
-														<span>:</span>
-														<input type="text" maxLength={2} value={timeMinutes} onChange={(e) => setTimeMinutes(e.target.value.replace(/[^0-9]/g, ''))} onBlur={() => { let num = parseInt(timeMinutes); if (isNaN(num) || num < 0 || num > 59) setTimeMinutes('00'); else setTimeMinutes(num.toString().padStart(2, '0')); }} className="bg-transparent w-8 text-center focus:outline-none" />
-													</div>
-													<button onClick={handleSaveCustomDate} className="px-4 py-2 bg-blue-600 hover:bg-blue-750 text-white rounded-lg text-xs font-bold shadow-md">
-														Apply Time
-													</button>
+												<div className="w-5 h-5 rounded-full bg-neutral-800 flex items-center justify-center flex-shrink-0 ml-1">
+													<Star className="w-3 h-3 text-amber-500 fill-amber-400" />
 												</div>
-											</div>
-										)}
+											</button>
+
+											{/* Prioritize option */}
+											<button
+												onClick={() => { setSchedOption('prioritize'); setIsSchedMenuOpen(false); }}
+												className={`w-full flex items-center justify-between p-3.5 rounded-xl transition-all text-left border ${
+													schedOption === 'prioritize'
+														? 'bg-emerald-950/40 text-emerald-100 border-emerald-700/40'
+														: 'hover:bg-neutral-800 border-transparent'
+												}`}
+											>
+												<div className="flex items-start space-x-3">
+													{schedOption === 'prioritize' ? (
+														<Check className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+													) : (
+														<div className="w-4 h-4 flex-shrink-0" />
+													)}
+													<div>
+														<p className="font-extrabold text-sm text-slate-100">Prioritize</p>
+														<p className="text-[11px] text-slate-400 font-semibold mt-0.5">Bump your post to the top of the queue.</p>
+													</div>
+												</div>
+											</button>
+
+											{/* Now option */}
+											<button
+												onClick={() => { setSchedOption('now'); setIsSchedMenuOpen(false); }}
+												className={`w-full flex items-center justify-between p-3.5 rounded-xl transition-all text-left border ${
+													schedOption === 'now'
+														? 'bg-emerald-950/40 text-emerald-100 border-emerald-700/40'
+														: 'hover:bg-neutral-800 border-transparent'
+												}`}
+											>
+												<div className="flex items-start space-x-3">
+													{schedOption === 'now' ? (
+														<Check className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+													) : (
+														<div className="w-4 h-4 flex-shrink-0" />
+													)}
+													<div>
+														<p className="font-extrabold text-sm text-slate-100">Now</p>
+														<p className="text-[11px] text-slate-400 font-semibold mt-0.5">Publish your post right away.</p>
+													</div>
+												</div>
+											</button>
+
+											{/* Set Date and Time option */}
+											<button
+												onClick={() => {
+													setIsSchedMenuOpen(false);
+													setIsCalendlyOpen(true);
+												}}
+												className={`w-full flex items-center justify-between p-3.5 rounded-xl transition-all text-left border ${
+													schedOption === 'custom'
+														? 'bg-emerald-950/40 text-emerald-100 border-emerald-700/40'
+														: 'hover:bg-neutral-800 border-transparent'
+												}`}
+											>
+												<div className="flex items-start space-x-3">
+													{schedOption === 'custom' ? (
+														<Check className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+													) : (
+														<div className="w-4 h-4 flex-shrink-0" />
+													)}
+													<div>
+														<p className="font-extrabold text-sm text-slate-100">Set Date and Time</p>
+														<p className="text-[11px] text-slate-400 font-semibold mt-0.5">Choose a specific time to post, or use our recommendation.</p>
+													</div>
+												</div>
+											</button>
+										</div>
 									</div>
 								)}
 							</div>
 
 							<button onClick={() => handlePublishPost()} disabled={isPublishing || !caption.trim()}
-								className="flex-1 h-10 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-2 transition-all shadow-lg active:scale-95 disabled:opacity-50">
-								{isPublishing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-								<span>{schedOption === 'now' ? 'Publish Now' : 'Schedule Post'}</span>
+								className="relative flex-1 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white font-extrabold py-3 rounded-r-xl text-xs flex items-center justify-center space-x-1.5 -ml-[1px] z-20 h-11 transition-all duration-300 overflow-hidden group animate-pulse-glow disabled:opacity-40 active:scale-[0.99]">
+								<div className="absolute inset-0 w-full h-full bg-gradient-to-r from-transparent via-white/20 to-transparent -translate-x-full animate-shine z-0" />
+								{isPublishing ? <RefreshCw className="w-4 h-4 text-white animate-spin z-10" /> : <Send className="w-4 h-4 text-white z-10" />}
+								<span className="z-10 uppercase tracking-wider">{schedOption === 'now' ? 'Publish Now' : 'Schedule Post'}</span>
 							</button>
 						</div>
 
@@ -1292,6 +1332,248 @@ export default function LinkedInStudioPage() {
 					</div>
 				</div>
 			</div>
+
+			{/* Calendly-style Scheduling Modal */}
+			{isMounted && isCalendlyOpen && createPortal(
+				<div className="fixed inset-0 z-[999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in" onClick={() => setIsCalendlyOpen(false)}>
+					<div
+						className="bg-white rounded-3xl w-full max-w-5xl overflow-hidden shadow-2xl flex flex-col md:flex-row border border-slate-200 animate-scale-in text-slate-800 h-[600px]"
+						onClick={(e) => e.stopPropagation()}
+					>
+						{/* Left Panel: Event Info */}
+						<div className="w-full md:w-1/3 border-r border-slate-100 p-8 flex flex-col justify-between bg-slate-50/50">
+							<div className="space-y-6">
+								<div>
+									<p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Shrameco Studio</p>
+									<h2 className="text-2xl font-extrabold text-slate-900 mt-2">Schedule Post</h2>
+								</div>
+
+								<div className="space-y-4">
+									<div className="flex items-center space-x-3 text-slate-600 font-semibold text-sm">
+										<Clock className="w-5 h-5 text-slate-400 flex-shrink-0" />
+										<span>Timezone: Asia/Kolkata</span>
+									</div>
+									<div className="flex items-center space-x-3 text-slate-600 font-semibold text-sm">
+										<CalendarDays className="w-5 h-5 text-slate-400 flex-shrink-0" />
+										<span>Custom Date & Time</span>
+									</div>
+								</div>
+							</div>
+
+							<div className="flex space-x-4 text-xs font-bold text-slate-400">
+								<span className="hover:text-slate-600 transition-colors cursor-pointer">Cookie settings</span>
+								<span className="hover:text-slate-600 transition-colors cursor-pointer">Privacy Policy</span>
+							</div>
+						</div>
+
+						{/* Right Panel: Calendar & Slots */}
+						<div className="flex-1 flex flex-col p-8 bg-white overflow-hidden">
+							<div className="flex justify-between items-center mb-6">
+								<h3 className="text-xl font-bold text-slate-900">Select a Date & Time</h3>
+								<button
+									onClick={() => setIsCalendlyOpen(false)}
+									className="p-1.5 hover:bg-slate-100 rounded-full transition-colors text-slate-400 hover:text-slate-600 font-extrabold"
+								>
+									<span className="text-sm">✕</span>
+								</button>
+							</div>
+
+							<div className="flex-1 flex flex-row space-x-6 overflow-hidden">
+								{/* Calendar Block (left side of right panel) */}
+								<div className="flex-1 flex flex-col min-w-[280px]">
+									{/* Month Navigation */}
+									<div className="flex items-center justify-between mb-4 px-2">
+										<span className="font-extrabold text-sm text-slate-800">
+											{monthNames[calMonth]} {calYear}
+										</span>
+										<div className="flex items-center space-x-2">
+											<button onClick={handlePrevMonth} className="p-1 hover:bg-slate-100 rounded text-slate-500 hover:text-slate-800 transition-colors">
+												<ChevronLeft className="w-4 h-4" />
+											</button>
+											<button onClick={handleNextMonth} className="p-1 hover:bg-slate-100 rounded text-slate-500 hover:text-slate-800 transition-colors">
+												<ChevronRight className="w-4 h-4" />
+											</button>
+										</div>
+									</div>
+
+									{/* Weekdays Row (Starts Monday!) */}
+									<div className="grid grid-cols-7 gap-1 text-center font-bold text-[11px] text-slate-400 mb-2">
+										{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((dayName) => (
+											<span key={dayName} className="font-extrabold">{dayName}</span>
+										))}
+									</div>
+
+									{/* Days Grid */}
+									<div className="grid grid-cols-7 gap-2 justify-items-center font-bold text-xs flex-1">
+										{/* Leading Days */}
+										{(() => {
+											let firstDayIndex = new Date(calYear, calMonth, 1).getDay();
+											let leadingDaysCount = firstDayIndex === 0 ? 6 : firstDayIndex - 1;
+
+											const prevMonthDays = new Date(calYear, calMonth, 0).getDate();
+											return Array.from({ length: leadingDaysCount }).map((_, i) => {
+												const day = prevMonthDays - leadingDaysCount + 1 + i;
+												return (
+													<span key={`prev-${i}`} className="h-9 w-9 flex items-center justify-center text-slate-200 select-none">{day}</span>
+												);
+											});
+										})()}
+
+										{/* Month Days */}
+										{Array.from({ length: new Date(calYear, calMonth + 1, 0).getDate() }).map((_, i) => {
+											const day = i + 1;
+											const todayObj = new Date();
+											const isToday = todayObj.getDate() === day && todayObj.getMonth() === calMonth && todayObj.getFullYear() === calYear;
+											const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === calMonth && selectedDate.getFullYear() === calYear;
+
+											return (
+												<button
+													key={`day-${day}`}
+													onClick={() => {
+														setSelectedDate(new Date(calYear, calMonth, day));
+														setActiveTimeSlot(null);
+													}}
+													className={`h-9 w-9 flex flex-col items-center justify-center rounded-full text-center font-black focus:outline-none transition-all relative ${
+														isSelected
+															? 'bg-blue-600 text-white shadow-md'
+															: 'bg-blue-50 text-blue-600 hover:bg-blue-100'
+													}`}
+												>
+													<span>{day}</span>
+													{isToday && (
+														<span className={`absolute bottom-1.5 w-1 h-1 rounded-full ${isSelected ? 'bg-white' : 'bg-blue-600'}`} />
+													)}
+												</button>
+											);
+										})}
+
+										{/* Trailing Days */}
+										{(() => {
+											let firstDayIndex = new Date(calYear, calMonth, 1).getDay();
+											let leadingDaysCount = firstDayIndex === 0 ? 6 : firstDayIndex - 1;
+											let monthDaysCount = new Date(calYear, calMonth + 1, 0).getDate();
+											let totalGridCells = 42;
+											let trailingDaysCount = totalGridCells - (leadingDaysCount + monthDaysCount);
+
+											return Array.from({ length: trailingDaysCount }).map((_, i) => (
+												<span key={`next-${i}`} className="h-9 w-9 flex items-center justify-center text-slate-200 select-none">{i + 1}</span>
+											));
+										})()}
+									</div>
+
+									{/* Footer Timezone */}
+									<div className="mt-4 pt-4 border-t border-slate-100 flex items-center space-x-2 text-xs font-semibold text-slate-600">
+										<span>🌐</span>
+										<span>India Standard Time (Asia/Kolkata)</span>
+									</div>
+								</div>
+
+								{/* Time Slots Column (right side of right panel) */}
+								<div className="w-[320px] border-l border-slate-100 pl-6 flex flex-col overflow-y-auto">
+									<h4 className="font-bold text-slate-700 text-sm mb-4">
+										{selectedDate.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+									</h4>
+
+									{/* Keyboard Custom Time Entry */}
+									<div className="mb-4 pb-4 border-b border-slate-100 space-y-2">
+										<span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Custom Time Entry</span>
+										<div className="flex items-center space-x-1.5">
+											<input
+												type="text"
+												pattern="[0-9]*"
+												inputMode="numeric"
+												maxLength={2}
+												placeholder="09"
+												value={timeHours}
+												onChange={(e) => {
+													const val = e.target.value.replace(/[^0-9]/g, '');
+													setTimeHours(val);
+												}}
+												onBlur={() => {
+													let num = parseInt(timeHours);
+													if (isNaN(num) || num < 0 || num > 23) setTimeHours('13');
+													else setTimeHours(num.toString().padStart(2, '0'));
+												}}
+												className="bg-slate-50 border border-slate-200 text-slate-800 rounded-lg px-2 py-1.5 w-12 text-center focus:outline-none focus:border-blue-500 text-xs font-bold"
+											/>
+											<span className="text-slate-400 font-bold">:</span>
+											<input
+												type="text"
+												pattern="[0-9]*"
+												inputMode="numeric"
+												maxLength={2}
+												placeholder="00"
+												value={timeMinutes}
+												onChange={(e) => {
+													const val = e.target.value.replace(/[^0-9]/g, '');
+													setTimeMinutes(val);
+												}}
+												onBlur={() => {
+													let num = parseInt(timeMinutes);
+													if (isNaN(num) || num < 0 || num > 59) setTimeMinutes('00');
+													else setTimeMinutes(num.toString().padStart(2, '0'));
+												}}
+												className="bg-slate-50 border border-slate-200 text-slate-800 rounded-lg px-2 py-1.5 w-12 text-center focus:outline-none focus:border-blue-500 text-xs font-bold"
+											/>
+											<button
+												onClick={() => handleCalendlyPublish(parseInt(timeHours || '13'), parseInt(timeMinutes || '0'))}
+												className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-extrabold py-1.5 px-2.5 rounded-lg text-xs transition-colors text-center shadow-xs"
+											>
+												Set
+											</button>
+										</div>
+									</div>
+
+									<div className="space-y-2 pr-2">
+										{[
+											'09:00', '09:30', '10:00', '10:30',
+											'11:00', '11:30', '12:00', '12:30',
+											'13:00', '13:30', '14:00', '14:30',
+											'15:00', '15:30', '16:00', '16:30',
+											'17:00', '17:30', '18:00', '18:30',
+											'19:00'
+										].map((slot) => {
+											const isActive = activeTimeSlot === slot;
+											return (
+												<div key={slot} className="flex items-center space-x-2">
+													{isActive ? (
+														<>
+															<button
+																className="flex-1 bg-slate-100 text-slate-500 border border-slate-200 font-bold py-3 text-center rounded-xl text-sm transition-all cursor-default"
+																disabled
+															>
+																{slot}
+															</button>
+															<button
+																onClick={() => {
+																	let [hStr, mStr] = slot.split(':');
+																	let hr = parseInt(hStr);
+																	const mins = parseInt(mStr);
+																	handleCalendlyPublish(hr, mins);
+																}}
+																className="flex-1 bg-blue-600 hover:bg-blue-750 text-white font-extrabold py-3 text-center rounded-xl text-sm transition-colors shadow-md shadow-blue-500/20"
+															>
+																Set
+															</button>
+														</>
+													) : (
+														<button
+															onClick={() => setActiveTimeSlot(slot)}
+															className="w-full border border-blue-500 hover:border-blue-600 text-blue-600 hover:bg-blue-50/30 font-extrabold py-3 text-center rounded-xl text-sm transition-all"
+														>
+															{slot}
+														</button>
+													)}
+												</div>
+											);
+										})}
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			, document.body)}
 		</div>
 	);
 }

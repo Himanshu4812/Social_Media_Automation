@@ -41,9 +41,11 @@ import {
 	ThumbsUp,
 	Share2,
 	Calendar,
+	Type,
 } from 'lucide-react';
 import { FacebookReelPreview, FacebookStoryPreview } from '@/components/facebook/FacebookPreviews';
 import { useDropzone } from 'react-dropzone';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface FacebookAccount {
 	accountId: string;
@@ -304,6 +306,7 @@ export default function FacebookStudioPage() {
 	// Caption & hashtags
 	const [caption, setCaption] = useState('');
 	const [hashtags, setHashtags] = useState<string[]>(['marketing', 'business', 'community']);
+	const [suggestedHashtags, setSuggestedHashtags] = useState<string[]>([]);
 	const [hashtagInput, setHashtagInput] = useState('');
 
 	// Destination Link fields
@@ -457,6 +460,7 @@ export default function FacebookStudioPage() {
 				if (data.demo) {
 					// Demo mode: credentials not configured correctly, connect with mock account
 					setConnectedAccount({ accountId: 'fb_demo_page_id', accountName: 'Facebook Demo Page', connected: true });
+					notifyAccountsChanged();
 					showToast('Connected in Demo Mode.');
 				} else {
 					router.push(data.url);
@@ -480,6 +484,7 @@ export default function FacebookStudioPage() {
 			});
 			if (res.ok) {
 				setConnectedAccount(null);
+				notifyAccountsChanged();
 				showToast('Disconnected Facebook account.');
 			}
 		} catch {
@@ -527,7 +532,7 @@ export default function FacebookStudioPage() {
 						.sort((a: any, b: any) => new Date(b.scheduledAt || b.createdAt || 0).getTime() - new Date(a.scheduledAt || a.createdAt || 0).getTime());
 					setHistory(fbHistory.map((p: any) => ({
 						id: p.id || p._id,
-						caption: p.caption,
+						caption: p.caption || (p.format === 'story' ? 'Facebook Story' : p.format === 'link' ? 'Link Card Share' : p.format === 'reel' ? 'Facebook Reel' : 'Facebook Post'),
 						format: p.format === 'reel' ? 'Reel' : p.format === 'story' ? 'Story' : p.format === 'link' ? 'Link' : 'Post',
 						status: p.status,
 						scheduledAt: p.scheduledAt ? new Date(p.scheduledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : undefined,
@@ -547,6 +552,7 @@ export default function FacebookStudioPage() {
 		const connected = searchParams.get('connected');
 		const socialError = searchParams.get('social_error');
 		if (connected === 'facebook') {
+			notifyAccountsChanged();
 			showToast('✅ Facebook page connected successfully!');
 		} else if (socialError) {
 			// Show the specific error so user knows what went wrong
@@ -573,24 +579,70 @@ export default function FacebookStudioPage() {
 		}
 	};
 
+	// ── Smart Hashtag Generator from Topic ──
+	const generateSmartHashtags = (topicText: string) => {
+		if (!topicText || !topicText.trim()) return [];
+		const cleaned = topicText
+			.replace(/[^\w\s]/gi, '')
+			.split(/\s+/)
+			.filter(w => w.length > 2 && !['and', 'the', 'for', 'with', 'about', 'this', 'that', 'from', 'your', 'our', 'post'].includes(w.toLowerCase()));
+		
+		const generated: string[] = [];
+		cleaned.forEach(word => {
+			const capitalized = word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+			generated.push(capitalized);
+		});
+		if (cleaned.length >= 2) {
+			generated.push(cleaned.slice(0, 2).map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(''));
+		}
+		const genericContext: Record<string, string[]> = {
+			tech: ['TechTrends', 'Innovation', 'DigitalTransformation', 'FutureOfTech'],
+			marketing: ['DigitalMarketing', 'GrowthHacking', 'ContentStrategy', 'BrandBuilding'],
+			fitness: ['FitnessMotivation', 'HealthyLiving', 'GymLife', 'WellnessJourney'],
+			business: ['BusinessGrowth', 'Entrepreneurship', 'Leadership', 'StartupLife'],
+			design: ['CreativeDesign', 'VisualAesthetics', 'DesignInspiration', 'UIUX'],
+			sale: ['SpecialOffer', 'Discounts', 'ShopNow', 'BestDeals'],
+		};
+		const lowerTopic = topicText.toLowerCase();
+		Object.entries(genericContext).forEach(([key, tags]) => {
+			if (lowerTopic.includes(key)) {
+				generated.push(...tags);
+			}
+		});
+		generated.push('Trending', 'ViralPost', 'FacebookPage');
+		return Array.from(new Set(generated)).slice(0, 10);
+	};
+
 	// ── AI Copywriter Caption ──
-	const handleAiCaption = async () => {
-		if (!aiPrompt.trim()) { showToast('Please enter post topic prompt.'); return; }
+	const handleAiCaption = async (explicitPrompt?: string) => {
+		const promptToUse = explicitPrompt || aiPrompt.trim() || caption.trim();
+		if (!promptToUse) { showToast('Please enter post topic prompt.'); return; }
 		setIsBoosting(true);
 		try {
 			const res = await fetch('/api/generate', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ topic: aiPrompt, prompt: aiPrompt, platform: 'facebook', includeBrand: includeBrandProfile }),
+				body: JSON.stringify({ topic: promptToUse, prompt: promptToUse, platform: 'facebook', includeBrand: includeBrandProfile }),
 			});
 			const data = await res.json();
-			if (res.ok && (data.caption || data.generatedText)) {
-				const generatedText = data.caption || data.generatedText;
+			const generatedText = data.caption || data.generatedText || (data.variations && data.variations[0]);
+			if (res.ok && generatedText) {
+				const foundTags: string[] = [];
+				const lines = generatedText.split('\n');
+				lines.forEach((l: string) => {
+					const matches = l.match(/#([a-zA-Z0-9_]+)/g);
+					if (matches) {
+						matches.forEach((m: string) => foundTags.push(m.replace('#', '')));
+					}
+				});
+				const topicTags = generateSmartHashtags(promptToUse);
+				const allSuggested = Array.from(new Set([...foundTags, ...topicTags, ...(data.hashtags || [])]));
+				setSuggestedHashtags(allSuggested);
 				setCaption(generatedText);
-				if (data.hashtags && data.hashtags.length > 0) {
-					setHashtags(data.hashtags);
+				if (allSuggested.length > 0) {
+					setHashtags(allSuggested.slice(0, 8));
 				}
-				showToast('✨ Caption generated!');
+				showToast('✨ Caption and smart hashtags generated!');
 			} else {
 				showToast(data.error || 'Failed to generate caption.');
 			}
@@ -607,7 +659,7 @@ export default function FacebookStudioPage() {
 			const res = await fetch('/api/generate-image', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ prompt: aiPrompt, width: 1080, height: 1080 }),
+				body: JSON.stringify({ prompt: aiPrompt, width: 1080, height: mediaType === 'STORY' ? 1920 : 1080 }),
 			});
 			const data = await res.json();
 			if (data.imageUrl) {
@@ -616,6 +668,10 @@ export default function FacebookStudioPage() {
 					setStorySlides(prev => [...prev, { url: data.imageUrl, type: 'photo', name: `AI Image Slide ${prev.length + 1}` }]);
 				}
 				showToast('✨ Image generated!');
+				// If caption is currently empty, also auto-generate a matching caption
+				if (!caption.trim()) {
+					handleAiCaption(aiPrompt);
+				}
 			}
 			else showToast(data.error || 'Image generation failed.');
 		} catch { showToast('Image generation failed.'); }
@@ -684,17 +740,63 @@ export default function FacebookStudioPage() {
 	// ── Hashtag helpers ──
 	const addHashtag = () => {
 		const trimmed = hashtagInput.replace(/^#/, '').trim();
-		if (trimmed && !hashtags.includes(trimmed)) setHashtags(prev => [...prev, trimmed]);
+		if (trimmed && !hashtags.includes(trimmed)) {
+			setHashtags(prev => [...prev, trimmed]);
+			// Also add to caption
+			const formattedTag = `#${trimmed}`;
+			if (!caption.includes(formattedTag)) {
+				setCaption(prev => (prev.trim() ? `${prev.trim()} ${formattedTag}` : formattedTag));
+			}
+		}
 		setHashtagInput('');
 	};
-	const removeHashtag = (tag: string) => setHashtags(prev => prev.filter(t => t !== tag));
+	const removeHashtag = (tag: string) => {
+		setHashtags(prev => prev.filter(t => t !== tag));
+		const formattedTag = `#${tag}`;
+		if (caption.includes(formattedTag)) {
+			const regex = new RegExp(`\\s*${formattedTag}\\b`, 'gi');
+			setCaption(prev => prev.replace(regex, '').trim());
+		}
+	};
+
+	const toggleAddHashtagToCaption = (tag: string) => {
+		const cleanTag = tag.replace(/^#/, '').trim();
+		const formattedTag = `#${cleanTag}`;
+
+		if (caption.includes(formattedTag)) {
+			// Remove from caption
+			const regex = new RegExp(`\\s*${formattedTag}\\b`, 'gi');
+			setCaption(prev => prev.replace(regex, '').trim());
+			showToast(`Removed ${formattedTag} from caption`);
+		} else {
+			// Append to caption text cleanly
+			setCaption(prev => (prev.trim() ? `${prev.trim()} ${formattedTag}` : formattedTag));
+			showToast(`✨ Added ${formattedTag} to caption!`);
+		}
+	};
+
+	// Automatically generate and update hashtags below textarea as user types a topic prompt
+	useEffect(() => {
+		const trimmed = aiPrompt.trim();
+		if (trimmed.length >= 3) {
+			const tags = generateSmartHashtags(trimmed);
+			setHashtags(prev => {
+				// Keep any existing custom tags that are in caption, and merge generated ones
+				const activeCaptionTags = prev.filter(t => caption.includes(`#${t}`));
+				return Array.from(new Set([...activeCaptionTags, ...tags]));
+			});
+		}
+	}, [aiPrompt]);
 
 	// ── Fetch Link OG Metadata ──
 	const handleFetchLinkOg = async (overrideUrl?: string) => {
-		const targetUrl = (overrideUrl || destinationUrl).trim();
+		let targetUrl = (overrideUrl || destinationUrl).trim();
 		if (!targetUrl) return;
+		if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
+			targetUrl = `https://${targetUrl}`;
+			setDestinationUrl(targetUrl);
+		}
 		setIsFetchingOg(true);
-		showToast('Fetching link preview details...');
 		try {
 			const res = await fetch(`/api/og-metadata?url=${encodeURIComponent(targetUrl)}`);
 			if (res.ok) {
@@ -702,7 +804,9 @@ export default function FacebookStudioPage() {
 				if (data.title) setOgTitle(data.title);
 				if (data.description) setOgDesc(data.description);
 				if (data.image) setOgThumbnailUrl(data.image);
-				showToast('🌐 Link details resolved successfully!');
+				if (data.title || data.description || data.image) {
+					showToast('🌐 Link details resolved automatically!');
+				}
 			}
 		} catch (err) {
 			console.warn('OG fetch error:', err);
@@ -820,7 +924,7 @@ export default function FacebookStudioPage() {
 			let localFilesToUpload: File[] = [];
 			if (uploadedVideo) {
 				localFilesToUpload = [uploadedVideo.file];
-			} else if (mediaType === 'POST') {
+			} else if (mediaType === 'POST' || mediaType === 'STORY') {
 				if (uploadMode !== 'ai') {
 					localFilesToUpload = uploadedImages.map(img => img.file);
 				}
@@ -858,10 +962,10 @@ export default function FacebookStudioPage() {
 				payload.videoUrl = vUrl;
 				payload.contentFormat = 'reel';
 			} else if (mediaType === 'STORY') {
-				// Single fallback: manual URL, uploaded image, generated media, or text-only story
 				let singleUrl = (uploadedUrls && uploadedUrls[0]) || generatedImageUrl || generatedVideoUrl || manualMediaUrl;
+				const isVid = (generatedVideoUrl || (manualMediaUrl && (manualMediaUrl.includes('.mp4') || manualMediaUrl.includes('.mov') || manualMediaUrl.includes('.webm'))) || (uploadedVideo && uploadedUrls[0]));
 
-				// 1. Text-Only Story: Render aesthetic 9:16 gradient typographic story
+				// 1. Text-Only Story: User entered text with no media attached
 				if (!singleUrl && fullCaption.trim()) {
 					try {
 						const brandName = connectedAccount?.accountName || 'Facebook Story';
@@ -876,36 +980,45 @@ export default function FacebookStudioPage() {
 					} catch (textErr) {
 						console.warn('Text-only Story rendering failed:', textErr);
 					}
-				}
-
-				if (!singleUrl) { showToast('Please enter text or add a photo/video for your Story.'); return; }
-
-				// 2. Photo + Text Story: Auto-burn text overlay onto photo
-				if (generatedImageUrl && fullCaption.trim()) {
-					try {
-						const brandName = connectedAccount?.accountName || 'Facebook Story';
-						const burnedBlob = await renderStoryImageWithTextOverlay(generatedImageUrl, fullCaption, brandName);
-						const fd = new FormData();
-						fd.append('files', new File([burnedBlob], `story-${Date.now()}.png`, { type: 'image/png' }));
-						const upRes = await fetch('/api/upload', { method: 'POST', body: fd });
-						if (upRes.ok) {
-							const upData = await upRes.json();
-							if (upData.urls?.[0]) singleUrl = upData.urls[0];
-						}
-					} catch (overlayErr) {
-						console.warn('Single Story overlay burn warning:', overlayErr);
-					}
-				}
-
-				if (generatedVideoUrl || (manualMediaUrl && (manualMediaUrl.includes('.mp4') || manualMediaUrl.includes('.mov')))) {
-					payload.videoUrl = generatedVideoUrl || manualMediaUrl;
-				} else {
 					payload.imageUrl = singleUrl;
+				} else if (singleUrl) {
+					if (isVid) {
+						// Video is kept cleanly as video only (no text overlay burned on video)
+						payload.videoUrl = singleUrl;
+					} else if (fullCaption.trim()) {
+						// Photo with text: auto-burn sleek text overlay
+						try {
+							const brandName = connectedAccount?.accountName || 'Facebook Story';
+							const burnedBlob = await renderStoryImageWithTextOverlay(singleUrl, fullCaption, brandName);
+							const fd = new FormData();
+							fd.append('files', new File([burnedBlob], `story-overlay-${Date.now()}.png`, { type: 'image/png' }));
+							const upRes = await fetch('/api/upload', { method: 'POST', body: fd });
+							if (upRes.ok) {
+								const upData = await upRes.json();
+								if (upData.urls?.[0]) singleUrl = upData.urls[0];
+							}
+						} catch (overlayErr) {
+							console.warn('Single Story overlay burn warning:', overlayErr);
+						}
+						payload.imageUrl = singleUrl;
+					} else {
+						// Clean photo with no text
+						payload.imageUrl = singleUrl;
+					}
+				} else {
+					showToast('Please enter text or add a photo/video for your Story.');
+					setIsPublishing(false);
+					return;
 				}
+
 				payload.contentFormat = 'story';
 			} else if (mediaType === 'LINK') {
-				if (!destinationUrl.trim()) { showToast('Destination URL is required.'); return; }
-				payload.linkUrl = destinationUrl;
+				let dest = destinationUrl.trim();
+				if (!dest) { showToast('Destination URL is required.'); setIsPublishing(false); return; }
+				if (!dest.startsWith('http://') && !dest.startsWith('https://')) {
+					dest = `https://${dest}`;
+				}
+				payload.linkUrl = dest;
 				payload.contentFormat = 'link';
 			} else {
 				// POST (Standard post: supports image, multiple images, text-only)
@@ -974,10 +1087,20 @@ export default function FacebookStudioPage() {
 					showToast('🎉 Published to Facebook Page successfully!');
 					refreshHistory();
 					
-					if (notifyRef.current && 'Notification' in window && Notification.permission === 'granted') {
-						new Notification('Auto Studio: Published to Facebook! 🚀', {
-							body: `Your Facebook update has been shared live.`,
-						});
+					if (typeof window !== 'undefined' && 'Notification' in window) {
+						if (Notification.permission === 'granted') {
+							new Notification('Auto Studio: Published to Facebook! 🚀', {
+								body: `Your Facebook update has been shared live.`,
+							});
+						} else if (Notification.permission !== 'denied') {
+							Notification.requestPermission().then(permission => {
+								if (permission === 'granted') {
+									new Notification('Auto Studio: Published to Facebook! 🚀', {
+										body: `Your Facebook update has been shared live.`,
+									});
+								}
+							});
+						}
 					}
 
 					if (data.mode === 'demo') {
@@ -1037,7 +1160,7 @@ export default function FacebookStudioPage() {
 		} else if (mediaType === 'STORY') {
 			raw = storySlides[0]?.url || uploadedVideo?.url || uploadedImages[0]?.url || generatedVideoUrl || generatedImageUrl || manualMediaUrl || '';
 		} else if (mediaType === 'LINK') {
-			raw = ogThumbnailUrl ? `/api/proxy-image?url=${encodeURIComponent(ogThumbnailUrl)}` : '';
+			raw = ogThumbnailUrl || '';
 		} else if (uploadMode === 'ai' && carouselSlides.length > 0) {
 			raw = carouselSlides[activeSlideIdx]?.imageUrl || '';
 		} else if (uploadedImages.length > 1) {
@@ -1231,35 +1354,79 @@ export default function FacebookStudioPage() {
 					{/* Destination Link configuration for LINK Card */}
 					{mediaType === 'LINK' && (
 						<div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-							<h2 className="text-sm font-bold text-slate-700">Destination URL Config</h2>
+							<div className="flex items-center justify-between">
+								<h2 className="text-sm font-bold text-slate-700">Destination URL Config</h2>
+								{isFetchingOg && (
+									<span className="text-[10px] text-blue-600 font-bold flex items-center space-x-1 animate-pulse">
+										<RefreshCw className="w-3 h-3 animate-spin" />
+										<span>Auto-resolving link details...</span>
+									</span>
+								)}
+							</div>
 							<div className="space-y-3">
 								<div className="flex gap-2">
-									<input type="text" placeholder="https://example.com/some-article-slug" value={destinationUrl}
+									<input
+										type="text"
+										placeholder="e.g. news.ycombinator.com or https://github.com"
+										value={destinationUrl}
 										onChange={e => {
 											const val = e.target.value;
 											setDestinationUrl(val);
-											if (val.trim().startsWith('http://') || val.trim().startsWith('https://')) {
+											clearTimeout((window as any)._ogTimer);
+											const trimmed = val.trim();
+											if (trimmed.length >= 4 && (trimmed.includes('.') || trimmed.startsWith('http'))) {
+												(window as any)._ogTimer = setTimeout(() => handleFetchLinkOg(trimmed), 400);
+											}
+										}}
+										onPaste={e => {
+											const pasted = e.clipboardData.getData('text');
+											if (pasted && pasted.trim()) {
 												clearTimeout((window as any)._ogTimer);
-												(window as any)._ogTimer = setTimeout(() => handleFetchLinkOg(val), 500);
+												(window as any)._ogTimer = setTimeout(() => handleFetchLinkOg(pasted.trim()), 50);
 											}
 										}}
 										onBlur={() => handleFetchLinkOg()}
-										className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
-									<button onClick={() => handleFetchLinkOg()} disabled={isFetchingOg || !destinationUrl.trim()} className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all">
+										className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+									/>
+									<button
+										onClick={() => handleFetchLinkOg()}
+										disabled={isFetchingOg || !destinationUrl.trim()}
+										className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all"
+									>
 										{isFetchingOg ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
 										<span>{isFetchingOg ? 'Fetching...' : 'Fetch Link Details'}</span>
 									</button>
 								</div>
-								<div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+								<div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
 									<div className="space-y-1">
 										<label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">OG Link Title</label>
-										<input type="text" placeholder="Card Title" value={ogTitle} onChange={e => setOgTitle(e.target.value)}
-											className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
+										<input
+											type="text"
+											placeholder="Card Title"
+											value={ogTitle}
+											onChange={e => setOgTitle(e.target.value)}
+											className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+										/>
+									</div>
+									<div className="space-y-1">
+										<label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">OG Description</label>
+										<input
+											type="text"
+											placeholder="Short preview description"
+											value={ogDesc}
+											onChange={e => setOgDesc(e.target.value)}
+											className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+										/>
 									</div>
 									<div className="space-y-1">
 										<label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">OG Thumbnail URL</label>
-										<input type="text" placeholder="https://example.com/cover.png" value={ogThumbnailUrl} onChange={e => setOgThumbnailUrl(e.target.value)}
-											className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
+										<input
+											type="text"
+											placeholder="https://example.com/cover.png"
+											value={ogThumbnailUrl}
+											onChange={e => setOgThumbnailUrl(e.target.value)}
+											className="w-full border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+										/>
 									</div>
 								</div>
 							</div>
@@ -1501,10 +1668,24 @@ export default function FacebookStudioPage() {
 									)}
 								</div>
 							)}
+
+							{/* Manual link input */}
+							<div className="pt-2 border-t border-slate-100">
+								<label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+									Or paste media link URL
+								</label>
+								<input
+									type="url"
+									value={manualMediaUrl}
+									onChange={e => setManualMediaUrl(e.target.value)}
+									placeholder={mediaType === 'REEL' ? 'https://cdn.example.com/video.mp4' : 'https://cdn.example.com/asset.jpg'}
+									className="w-full bg-slate-50 border border-slate-200 text-xs rounded-xl px-3 py-2 focus:border-blue-500 focus:outline-none"
+								/>
+							</div>
 						</div>
 					)}
 
-					{/* Caption & Hashtag Input */}
+					{/* Caption & Metadata Input */}
 					<div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
 						<h2 className="font-extrabold text-slate-900 text-sm">Caption & Metadata</h2>
 
@@ -1519,7 +1700,7 @@ export default function FacebookStudioPage() {
 								<input type="text" value={aiPrompt} onChange={e => setAiPrompt(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleAiCaption()}
 									placeholder="Describe your post topic or keywords..."
 									className="flex-1 bg-white border border-slate-200 text-xs rounded-xl px-3 py-2.5 focus:border-violet-500 focus:outline-none" />
-								<button onClick={handleAiCaption} disabled={isBoosting || !aiPrompt.trim()} className="bg-violet-600 hover:bg-violet-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center space-x-1 hover:scale-105 active:scale-95 transition-all">
+								<button onClick={() => handleAiCaption()} disabled={isBoosting || (!aiPrompt.trim() && !caption.trim())} className="bg-violet-600 hover:bg-violet-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs flex items-center space-x-1 hover:scale-105 active:scale-95 transition-all">
 									{isBoosting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <><Sparkles className="w-3.5 h-3.5" /><span>Boost Caption</span></>}
 								</button>
 							</div>
@@ -1535,23 +1716,65 @@ export default function FacebookStudioPage() {
 						</div>
 
 						<textarea placeholder="Write something on this Facebook Page..." value={caption} onChange={(e) => setCaption(e.target.value)} rows={5}
-							className="w-full border border-slate-200 rounded-xl p-3.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
+							className="w-full border border-slate-200 rounded-xl p-3.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 font-medium" />
 						<p className="text-[10px] font-bold text-slate-400 text-right">{caption.length} / 63,206</p>
 
 						{/* Tags */}
 						<div className="space-y-2 pt-2 border-t border-slate-100">
-							<label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Hashtags</label>
+							<div className="flex items-center justify-between">
+								<label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Hashtags</label>
+								<div className="flex items-center space-x-2">
+									<span className="text-[9px] text-slate-400 font-medium">Click tag to add to caption</span>
+									{hashtags.length > 0 && (
+										<button
+											type="button"
+											onClick={() => {
+												hashtags.forEach(tag => {
+													const formatted = `#${tag}`;
+													if (!caption.includes(formatted)) {
+														setCaption(prev => (prev.trim() ? `${prev.trim()} ${formatted}` : formatted));
+													}
+												});
+												showToast('⚡ Added all hashtags to caption!');
+											}}
+											className="text-[10px] font-bold text-blue-600 hover:text-blue-800 transition-colors cursor-pointer"
+										>
+											+ Add All
+										</button>
+									)}
+								</div>
+							</div>
 							<div className="flex flex-wrap gap-1.5">
-								{hashtags.map((tag) => (
-									<span key={tag} className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-600 rounded-full transition-colors">
-										<span>#{tag}</span>
-										<button onClick={() => removeHashtag(tag)} className="text-slate-400 hover:text-slate-600"><X className="w-3.5 h-3.5" /></button>
-									</span>
-								))}
+								{hashtags.map((tag) => {
+									const isInsideCaption = caption.includes(`#${tag}`);
+									return (
+										<span
+											key={tag}
+											onClick={() => toggleAddHashtagToCaption(tag)}
+											className={`inline-flex items-center space-x-1 px-2.5 py-1 text-[11px] font-bold rounded-full transition-all cursor-pointer select-none ${
+												isInsideCaption
+													? 'bg-blue-600 text-white shadow-xs border border-blue-700 font-extrabold scale-[1.02]'
+													: 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-250 hover:border-slate-350'
+											}`}
+											title={isInsideCaption ? 'Click to remove from caption' : 'Click to add into caption'}
+										>
+											<span>{isInsideCaption ? '✓' : '+'}</span>
+											<span>#{tag}</span>
+											<button
+												type="button"
+												onClick={(e) => { e.stopPropagation(); removeHashtag(tag); }}
+												className={`ml-1 hover:text-red-400 ${isInsideCaption ? 'text-white/80' : 'text-slate-400'}`}
+												title="Delete tag"
+											>
+												<X className="w-3 h-3" />
+											</button>
+										</span>
+									);
+								})}
 							</div>
 							<div className="flex space-x-2 pt-1.5">
-								<input type="text" placeholder="Add hashtag..." value={hashtagInput} onChange={(e) => setHashtagInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHashtag(); } }}
-									className="flex-1 border border-slate-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
+								<input type="text" placeholder="Add custom hashtag..." value={hashtagInput} onChange={(e) => setHashtagInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addHashtag(); } }}
+									className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500" />
 								<button onClick={addHashtag} className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold">Add</button>
 							</div>
 						</div>
@@ -1631,9 +1854,22 @@ export default function FacebookStudioPage() {
 								{mediaType === 'LINK' ? (
 									/* LINK Card style */
 									<a href={destinationUrl || '#'} target="_blank" rel="noopener noreferrer" className="block w-full border-y border-slate-200 bg-slate-50/70 hover:bg-slate-100/80 transition-colors cursor-pointer group">
-										{getFinalMediaPreview() ? (
-											<div className="relative w-full h-48 sm:h-56 bg-slate-900 overflow-hidden">
-												<img src={getFinalMediaPreview()} alt="Link Cover" className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+										{isFetchingOg ? (
+											<div className="h-44 bg-slate-900 flex flex-col items-center justify-center space-y-2 text-white animate-pulse">
+												<div className="w-5 h-5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+												<span className="text-xs font-semibold text-slate-300">Fetching live link details...</span>
+											</div>
+										) : (ogThumbnailUrl || getFinalMediaPreview()) ? (
+											<div className="relative w-full h-48 sm:h-56 bg-slate-900 overflow-hidden flex items-center justify-center">
+												<img
+													src={ogThumbnailUrl || getFinalMediaPreview()}
+													alt="Link Cover"
+													className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+													onError={(e) => {
+														// If remote image fails to load, gracefully hide img
+														(e.currentTarget as HTMLElement).style.display = 'none';
+													}}
+												/>
 											</div>
 										) : (
 											<div className="h-32 bg-gradient-to-r from-slate-900 via-slate-850 to-blue-950 border-b border-slate-800 p-5 flex flex-col justify-between text-white relative overflow-hidden">
@@ -1653,7 +1889,7 @@ export default function FacebookStudioPage() {
 														if (!destinationUrl) return 'DOMAIN.COM';
 														try {
 															const urlString = destinationUrl.trim().startsWith('http') ? destinationUrl.trim() : 'https://' + destinationUrl.trim();
-															return new URL(urlString).hostname.replace('www.', '');
+															return new URL(urlString).hostname.replace(/^www\./, '');
 														} catch {
 															return 'DOMAIN.COM';
 														}
@@ -1661,7 +1897,7 @@ export default function FacebookStudioPage() {
 												</span>
 												<ExternalLink className="w-3 h-3 text-slate-400" />
 											</div>
-											<h4 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-blue-650 transition-colors">
+											<h4 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug group-hover:text-blue-600 transition-colors">
 												{ogTitle || 'Learn More Details'}
 											</h4>
 											{ogDesc && <p className="text-[11px] text-slate-500 line-clamp-1">{ogDesc}</p>}

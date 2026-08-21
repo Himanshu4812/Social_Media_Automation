@@ -61,7 +61,7 @@ export default function DashboardHome() {
 				if (res.ok) {
 					const data = await res.json();
 					const connected = (data.accounts || [])
-						.filter((a: any) => a.connected)
+						.filter((a: any) => a.connected && a.platform !== 'x' && a.platform !== 'twitter')
 						.map((a: any) => a.platform);
 					setConnectedPlatforms(connected);
 				}

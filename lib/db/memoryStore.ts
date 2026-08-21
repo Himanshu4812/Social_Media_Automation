@@ -50,6 +50,7 @@ export interface MemoryScheduledPost {
 	_id: string;
 	userId: string;
 	platform: 'instagram' | 'linkedin' | 'x' | 'facebook' | 'youtube';
+	accountName?: string;
 	caption: string;
 	imageUrl?: string;
 	format: string;
@@ -317,7 +318,13 @@ class MemoryStore {
 
 // Global instance so data persists across Next.js dev API requests
 const globalForMemory = global as unknown as { memoryStore: MemoryStore };
-if (!globalForMemory.memoryStore) {
+if (process.env.NODE_ENV === 'development') {
+	const existingAccounts = globalForMemory.memoryStore?.socialAccounts || [];
+	const existingScheduled = globalForMemory.memoryStore?.scheduledPosts || [];
+	globalForMemory.memoryStore = new MemoryStore();
+	globalForMemory.memoryStore.socialAccounts = existingAccounts;
+	globalForMemory.memoryStore.scheduledPosts = existingScheduled;
+} else if (!globalForMemory.memoryStore) {
 	globalForMemory.memoryStore = new MemoryStore();
 }
 export const memoryStore = globalForMemory.memoryStore;

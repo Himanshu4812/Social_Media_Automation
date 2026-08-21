@@ -9,6 +9,7 @@ import type { SocialPlatform } from '@/lib/social/types';
 import fs from 'fs';
 import path from 'path';
 import { saveMedia } from '@/lib/files/mediaStore';
+import { safeMediaFromMime } from '@/lib/security/media';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,10 +34,11 @@ async function saveBase64File(userId: string, media: string): Promise<string> {
 
 		const mimeType = match[1];
 		const base64Data = match[2];
-		const ext = mimeType.split('/')[1]?.split('+')[0] || 'png';
+		const resolved = safeMediaFromMime(mimeType);
+		if (!resolved) throw new Error('Unsupported media type.');
 		const buffer = Buffer.from(base64Data, 'base64');
 
-		const saved = await saveMedia(buffer, ext, userId, { contentType: mimeType });
+		const saved = await saveMedia(buffer, resolved.ext, userId, { contentType: resolved.contentType });
 		return saved.url;
 	} catch (e) {
 		console.error('Failed to save base64 file:', e);
@@ -58,6 +60,14 @@ export async function POST(req: NextRequest) {
 		const imageUrl = await saveBase64File(session.userId, typeof body?.imageUrl === 'string' ? body.imageUrl : '');
 		const videoUrl = await saveBase64File(session.userId, typeof body?.videoUrl === 'string' ? body.videoUrl : '');
 		const mediaType = typeof body?.mediaType === 'string' ? body.mediaType : undefined;
+		const contentFormat = typeof body?.contentFormat === 'string' ? body.contentFormat : (mediaType ? mediaType.toLowerCase() : undefined);
+		let carouselImages: string[] | undefined = undefined;
+		if (Array.isArray(body?.carouselImages) && body.carouselImages.length > 0) {
+			carouselImages = await Promise.all(
+				body.carouselImages.map((img: string) => saveBase64File(session.userId, img))
+			);
+		}
+		const linkUrl = typeof body?.linkUrl === 'string' ? body.linkUrl : undefined;
 		const visibility = typeof body?.visibility === 'string' ? body.visibility : undefined;
 		const categoryId = typeof body?.categoryId === 'string' ? body.categoryId : undefined;
 		const madeForKids = body?.madeForKids === true || body?.madeForKids === 'true';
@@ -65,14 +75,14 @@ export async function POST(req: NextRequest) {
 		if (!VALID_PLATFORMS.includes(platform)) {
 			return NextResponse.json({ error: 'Invalid platform.' }, { status: 400 });
 		}
-		const isStory = mediaType === 'STORY' || body?.contentFormat === 'story' || body?.format === 'story';
-		if (!caption.trim() && !isStory) {
-			return NextResponse.json({ error: 'Caption is required.' }, { status: 400 });
+		const hasMedia = !!imageUrl || !!videoUrl || (Array.isArray(carouselImages) && carouselImages.length > 0) || !!body?.documentDataUrl || !!body?.videoDataUrl || !!linkUrl || !!body?.link;
+		if (!caption.trim() && !hasMedia) {
+			return NextResponse.json({ error: 'Caption or media/link is required.' }, { status: 400 });
 		}
 
 		logToFile(`[Publish API] session userId: ${session.userId}, platform: ${platform}`);
 
-		let record: { userId?: string; platform: SocialPlatform; accessToken: string; refreshToken?: string; accountId?: string; scopes?: string[] } | null = null;
+		let record: { userId?: string; platform: SocialPlatform; accessToken: string; refreshToken?: string; accountId?: string; accountName?: string; scopes?: string[] } | null = null;
 		try {
 			await dbConnect();
 			const dbAccount = await SocialAccount.findOne({ userId: session.userId, platform, connected: true }).lean();
@@ -84,6 +94,7 @@ export async function POST(req: NextRequest) {
 					accessToken: dbAccount.accessToken,
 					refreshToken: dbAccount.refreshToken,
 					accountId: dbAccount.accountId,
+					accountName: dbAccount.accountName,
 					scopes: dbAccount.scopes,
 				};
 			}
@@ -131,9 +142,9 @@ export async function POST(req: NextRequest) {
 					imageUrl,
 					videoUrl,
 					mediaType,
-					contentFormat: body?.contentFormat || (mediaType === 'STORY' ? 'story' : mediaType === 'REEL' ? 'reel' : undefined),
-					carouselImages: body?.carouselImages,
-					linkUrl: body?.linkUrl,
+					contentFormat,
+					carouselImages,
+					linkUrl,
 					scopes: record.scopes,
 					visibility,
 					categoryId,
@@ -159,6 +170,7 @@ export async function POST(req: NextRequest) {
 				try {
 					await dbConnect();
 					const formatVal = 
+						contentFormat === 'link' ? 'link' :
 						linkedInContentType === 'carousel' ? 'carousel' :
 						linkedInContentType === 'article' ? 'article' :
 						linkedInContentType === 'video' ? 'video' :
@@ -170,6 +182,7 @@ export async function POST(req: NextRequest) {
 					await ScheduledVideo.create({
 						userId: session.userId,
 						platform,
+						accountName: record?.accountName,
 						caption,
 						imageUrl: imageUrl || videoUrl || undefined,
 						format: formatVal,
@@ -302,7 +315,7 @@ export async function POST(req: NextRequest) {
 		console.warn('[Publish API] No connection record found for platform:', platform, '. Falling back to demo.');
 
 		// Fallback Demo Publish Response pointing to simulated live feed preview
-		const demoFeedUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(platform.toUpperCase() + ' Demo User')}&caption=${encodeURIComponent(caption.slice(0, 500))}&imageUrl=${encodeURIComponent(imageUrl || '')}&videoUrl=${encodeURIComponent(videoUrl || '')}`;
+		const demoFeedUrl = `/feed-preview?platform=${platform}&accountName=${encodeURIComponent(platform.toUpperCase() + ' Demo User')}&caption=${encodeURIComponent(caption.slice(0, 500))}`;
 
 		// Create history log in DB for demo mode publish
 		try {

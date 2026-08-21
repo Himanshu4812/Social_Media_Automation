@@ -3,9 +3,10 @@ import mongoose, { Schema, Document, Model } from 'mongoose';
 export interface IScheduledVideo extends Document {
 	userId: string;
 	platform: 'youtube' | 'instagram' | 'linkedin' | 'x' | 'facebook';
+	accountName?: string;
 	caption: string;
 	imageUrl?: string;
-	format: 'video' | 'short' | 'post' | 'reel' | 'story' | 'carousel' | 'article' | 'link';
+	format: 'video' | 'short' | 'post' | 'reel' | 'story' | 'carousel' | 'article';
 	status: 'queued' | 'sent' | 'failed' | 'draft';
 	scheduledAt: Date;
 	publishOption: 'next_available' | 'prioritize' | 'now' | 'custom';
@@ -41,6 +42,10 @@ const ScheduledVideoSchema: Schema = new Schema<IScheduledVideo>(
 			default: 'youtube',
 			required: true,
 		},
+		accountName: {
+			type: String,
+			default: '',
+		},
 		caption: {
 			type: String,
 			required: true,
@@ -51,7 +56,7 @@ const ScheduledVideoSchema: Schema = new Schema<IScheduledVideo>(
 		},
 		format: {
 			type: String,
-			enum: ['video', 'short', 'post', 'reel', 'story', 'carousel', 'article', 'link'],
+			enum: ['video', 'short', 'post', 'reel', 'story', 'carousel', 'article'],
 			default: 'video',
 		},
 		status: {

@@ -83,9 +83,10 @@ export async function GET(req: NextRequest) {
 		if (!session) {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 		}
-		const isRefresh = req.nextUrl.searchParams.get('refresh') === 'true';
+		userId = session.userId;
+
 		const cacheKey = `${userId}:facebook_insights:${since || ''}:${until || ''}`;
-		const cached = isRefresh ? null : apiCache.get<any>(cacheKey);
+		const cached = apiCache.get<any>(cacheKey);
 		if (cached) {
 			return NextResponse.json({ insights: cached, partialErrors: cached.partialErrors || [] });
 		}

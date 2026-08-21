@@ -4,6 +4,7 @@ import { BrandProfile } from '@/models/BrandProfile';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { memoryStore } from '@/lib/db/memoryStore';
 import { callOpenRouter, hasOpenRouterKey } from '@/lib/ai/llm';
+import { checkRateLimit } from '@/lib/security/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -114,6 +115,11 @@ export async function POST(req: NextRequest) {
 		const session = await getAuthSession();
 		if (!session) {
 			return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+		}
+
+		const rate = checkRateLimit(`assist:${session.userId}`, 20, 60 * 60 * 1000);
+		if (!rate.ok) {
+			return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
 		}
 
 		const { action, text, topic, instruction } = await req.json();

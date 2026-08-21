@@ -1,6 +1,7 @@
 import React from 'react';
 import { SidebarProvider } from '@/components/ui/Sidebar';
 import { AppSidebar } from '@/components/app-sidebar';
+import { BrandProvider } from '@/context/BrandContext';
 import { redirect } from 'next/navigation';
 import { getAuthSession } from '@/lib/auth/jwt';
 import { dbConnect } from '@/lib/db/mongoose';
@@ -35,14 +36,16 @@ export default async function DashboardLayout({ children }: { children: React.Re
 	}
 
 	return (
-		<SidebarProvider>
-			<div className="min-h-screen bg-[#F9FAFB] flex flex-row font-sans text-slate-900 w-full">
-				<AppSidebar />
-				<main className="flex-1 max-w-full overflow-x-hidden overflow-y-auto">
-					{children}
-				</main>
-				<LiveNotificationPoller />
-			</div>
-		</SidebarProvider>
+		<BrandProvider>
+			<SidebarProvider>
+				<div className="min-h-screen bg-[#F9FAFB] flex flex-row font-sans text-slate-900 w-full">
+					<AppSidebar />
+					<main className="flex-1 max-w-full overflow-x-hidden overflow-y-auto">
+						{children}
+					</main>
+					<LiveNotificationPoller />
+				</div>
+			</SidebarProvider>
+		</BrandProvider>
 	);
 }

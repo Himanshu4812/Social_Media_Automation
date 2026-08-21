@@ -31,14 +31,22 @@ export function startBackgroundScheduler() {
 				scheduledAt: { $lte: now }
 			});
 
-			for (const video of dueVideos) {
+			for (const dueVideo of dueVideos) {
+				// Atomically claim the post (compare-and-set) so concurrent publishers
+				// (background scheduler, cron tick, schedule GET) can never double-publish it.
+				const previewUrl = `/feed-preview?platform=${dueVideo.platform}&accountName=${encodeURIComponent(dueVideo.platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(dueVideo.caption.slice(0, 100))}`;
+				const video = await ScheduledVideo.findOneAndUpdate(
+					{ _id: dueVideo._id, status: 'queued', scheduledAt: { $lte: now } },
+					{ $set: { status: 'sent', postUrl: previewUrl } },
+					{ new: true }
+				);
+
+				if (!video) {
+					console.log(`[Scheduler] Post ${dueVideo._id} was already claimed by another publisher; skipping.`);
+					continue;
+				}
+
 				console.log(`[Scheduler] Processing scheduled publish: ${video._id} (platform: ${video.platform}, scheduled at ${video.scheduledAt})`);
-				
-				// Transition to 'sent' immediately to prevent race conditions or duplicate publishing
-				video.status = 'sent';
-				const previewUrl = `/feed-preview?platform=${video.platform}&accountName=${encodeURIComponent(video.platform.toUpperCase() + ' User')}&caption=${encodeURIComponent(video.caption.slice(0, 100))}`;
-				video.postUrl = previewUrl;
-				await video.save();
 
 				try {
 					// Load credentials for the target platform
@@ -115,15 +123,13 @@ export function startBackgroundScheduler() {
 							video.format === 'story' ? 'STORY' :
 							'POST';
 
-						const isVideo = video.format === 'reel' || video.format === 'video' || video.format === 'short' || (video.format === 'story' && video.imageUrl && (video.imageUrl.includes('.mp4') || video.imageUrl.includes('.mov') || video.imageUrl.includes('.webm')));
-
 						const result = await publishToPlatform(video.platform, {
 							accessToken: token,
 							accountId: account.accountId,
 							caption: video.caption,
-							imageUrl: isVideo ? undefined : (video.imageUrl || undefined),
-							videoUrl: isVideo ? (video.imageUrl || undefined) : undefined,
-							mediaType: (video.platform === 'instagram' || video.platform === 'facebook') ? mediaType : undefined,
+							imageUrl: video.imageUrl || undefined,
+							videoUrl: (video.format === 'reel' || video.format === 'video' || video.format === 'short') ? video.imageUrl : undefined,
+							mediaType,
 							contentFormat: video.format,
 							scopes: account.scopes,
 

@@ -35,6 +35,7 @@ import { useDropzone } from 'react-dropzone';
 import { GlassCard } from '@/components/ui/GlassCard';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface XAccount {
 	accountId: string;
@@ -257,6 +258,7 @@ export default function XStudioPage() {
 		if (connected === 'x' || connected === 'twitter') {
 			showToast('🎉 Connected X (Twitter) channel successfully!');
 			checkAccountStatus();
+			notifyAccountsChanged();
 			const newUrl = window.location.pathname;
 			window.history.replaceState({}, '', newUrl);
 		}
@@ -289,6 +291,7 @@ export default function XStudioPage() {
 						connected: true,
 					});
 					showToast('Connected in Demo Mode! (Client credentials not configured)');
+					notifyAccountsChanged();
 				} else {
 					showToast(data.error || 'Failed to start connection.');
 				}

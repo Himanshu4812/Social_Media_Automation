@@ -2,11 +2,12 @@ import jwt from 'jsonwebtoken';
 import { cookies } from 'next/headers';
 
 const FALLBACK_SECRET = 'fallback_jwt_secret_development_only_32char';
+const EXAMPLE_PLACEHOLDERS = ['change_me_to_a_long_random_string', 'REPLACE_WITH_48_RANDOM_CHARS'];
 export const AUTH_COOKIE_NAME = 'auth_token';
 
 export function getJwtSecret(): string {
 	const secret = process.env.JWT_SECRET;
-	if (!secret || secret === FALLBACK_SECRET || secret.length < 32) {
+	if (!secret || EXAMPLE_PLACEHOLDERS.includes(secret) || secret.length < 32) {
 		if (process.env.NODE_ENV === 'production') {
 			throw new Error('JWT_SECRET must be set to a strong, unique value (>= 32 chars) in production.');
 		}

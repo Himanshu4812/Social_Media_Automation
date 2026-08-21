@@ -35,6 +35,7 @@ import {
 	ChevronRight,
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
+import { notifyAccountsChanged } from '@/lib/hooks/useSocialAccounts';
 
 interface InstagramAccount {
 	accountId: string;
@@ -182,16 +183,14 @@ export default function InstagramStudioPage() {
 				const res = await fetch('/api/social/schedule');
 				if (res.ok) {
 					const data = await res.json();
-					const igHistory = (data.posts || [])
-						.filter((p: any) => p.platform === 'instagram')
-						.sort((a: any, b: any) => new Date(b.scheduledAt || b.createdAt || 0).getTime() - new Date(a.scheduledAt || a.createdAt || 0).getTime());
+					const igHistory = (data.posts || []).filter((p: any) => p.platform === 'instagram');
 					setHistory(igHistory.map((p: any) => ({
-						id: p.id || p._id,
+						id: p._id,
 						caption: p.caption,
 						format: p.format === 'reel' ? 'Reel' : p.format === 'story' ? 'Story' : 'Post',
 						status: p.status,
 						scheduledAt: p.scheduledAt ? new Date(p.scheduledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : undefined,
-						url: p.postUrl || p.url || undefined
+						url: p.postUrl || undefined
 					})));
 				}
 			} catch {} finally {
@@ -236,6 +235,7 @@ export default function InstagramStudioPage() {
 			} else if (data.demo) {
 				setConnectedAccount({ accountId: 'demo_ig', accountName: 'Instagram Demo', connected: true });
 				showToast('Connected in Demo Mode!');
+				notifyAccountsChanged();
 			} else {
 				showToast(data.error || 'Failed to start connection.');
 			}
@@ -243,30 +243,14 @@ export default function InstagramStudioPage() {
 		finally { setIsConnecting(false); }
 	};
 
-	const handleConnectDemo = async (customName = 'shuiwinalways') => {
-		setIsConnecting(true);
-		try {
-			const res = await fetch('/api/social/connect', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ platform: 'instagram', demo: true, accountName: customName, returnTo: '/dashboard/instagram' }),
-			});
-			await res.json();
-			setConnectedAccount({ accountId: `${customName}_id`, accountName: customName, connected: true });
-			showToast(`🎉 Connected test Instagram account @${customName}!`);
-		} catch {
-			setConnectedAccount({ accountId: `${customName}_id`, accountName: customName, connected: true });
-			showToast(`🎉 Connected test Instagram account @${customName}!`);
-		} finally {
-			setIsConnecting(false);
-		}
-	};
-
 	const handleDisconnect = async () => {
 		try {
-			await fetch('/api/social/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'instagram' }) });
-			setConnectedAccount(null);
-			showToast('Instagram account disconnected.');
+			const res = await fetch('/api/social/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ platform: 'instagram' }) });
+			if (res.ok) {
+				setConnectedAccount(null);
+				showToast('Instagram account disconnected.');
+				notifyAccountsChanged();
+			}
 		} catch { showToast('Failed to disconnect.'); }
 	};
 
@@ -415,7 +399,7 @@ export default function InstagramStudioPage() {
 	// ── Publish / Schedule Post ──
 	const handlePublishPost = async (overrideDate?: string) => {
 		if (!connectedAccount) { showToast('Connect an Instagram account first.'); return; }
-		if (mediaType !== 'STORY' && !caption.trim()) { showToast('Caption is required.'); return; }
+		if (!caption.trim()) { showToast('Caption is required.'); return; }
 		const mediaUrl = getFinalMediaUrl();
 		if (!mediaUrl) { showToast(`Please upload or generate a${mediaType === 'REEL' ? ' video' : ' media file'} first.`); return; }
 
@@ -436,19 +420,38 @@ export default function InstagramStudioPage() {
 			const activeOption = overrideDate ? 'custom' : schedOption;
 
 			let endpoint = '/api/social/publish';
+			const isVideo = mediaType === 'REEL' || (mediaUrl && (mediaUrl.includes('.mp4') || mediaUrl.includes('.mov') || mediaUrl.includes('.webm') || mediaUrl.startsWith('data:video/')));
 			let payload: any = {
 				platform: 'instagram',
 				caption: fullCaption,
-				imageUrl: mediaUrl,
 				mediaType,
+				contentFormat: mediaType.toLowerCase(),
 			};
+			if (isVideo) {
+				payload.videoUrl = mediaUrl;
+			} else {
+				payload.imageUrl = mediaUrl;
+			}
+
+			// Multi-media carousel support (Uploads, Comma/Newline separated URLs)
+			let carouselList: string[] = [];
+			if (uploadedImages.length > 1) {
+				carouselList = uploadedImages.map(img => img.url);
+			} else if (manualMediaUrl && (manualMediaUrl.includes(',') || manualMediaUrl.includes('\n'))) {
+				const splitUrls = manualMediaUrl.split(/[\n,]+/).map(u => u.trim()).filter(Boolean);
+				if (splitUrls.length > 1) {
+					carouselList = splitUrls;
+				}
+			}
+
+			if (mediaType === 'POST' && carouselList.length > 1) {
+				payload.carouselImages = carouselList;
+			}
 
 			if (activeOption !== 'now') {
 				endpoint = '/api/social/schedule';
 				payload = {
-					platform: 'instagram',
-					caption: fullCaption,
-					imageUrl: mediaUrl,
+					...payload,
 					format: mediaType.toLowerCase(),
 					publishOption: activeOption,
 					customDate: activeOption === 'custom' ? (overrideDate || customSchedDate) : undefined,
@@ -513,8 +516,8 @@ export default function InstagramStudioPage() {
 					.filter((p: any) => p.platform === 'instagram')
 					.sort((a: any, b: any) => new Date(b.scheduledAt || b.createdAt || 0).getTime() - new Date(a.scheduledAt || a.createdAt || 0).getTime());
 				setHistory(igHistory.map((p: any) => ({
-					id: p.id || p._id,
-					caption: p.caption,
+					id: p._id,
+					caption: p.caption || (p.format === 'story' ? 'Instagram Story' : p.format === 'reel' ? 'Instagram Reel' : 'Instagram Post'),
 					format: p.format === 'reel' ? 'Reel' : p.format === 'story' ? 'Story' : 'Post',
 					status: p.status,
 					scheduledAt: p.scheduledAt ? new Date(p.scheduledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : undefined,
@@ -1016,17 +1019,14 @@ export default function InstagramStudioPage() {
 													</span>
 													<div className="flex items-center space-x-2">
 														<button
-															disabled={calYear < new Date().getFullYear() || (calYear === new Date().getFullYear() && calMonth <= new Date().getMonth())}
 															onClick={(e) => { e.stopPropagation(); if (calMonth === 0) { setCalMonth(11); setCalYear(y => y - 1); } else setCalMonth(m => m - 1); }}
-															className="p-1 hover:bg-neutral-800 rounded text-slate-400 hover:text-white disabled:opacity-25 disabled:cursor-not-allowed transition-opacity"
-															title="Previous Month"
+															className="p-1 hover:bg-neutral-800 rounded text-slate-400 hover:text-white"
 														>
 															<ChevronLeft className="w-4 h-4" />
 														</button>
 														<button
 															onClick={(e) => { e.stopPropagation(); if (calMonth === 11) { setCalMonth(0); setCalYear(y => y + 1); } else setCalMonth(m => m + 1); }}
 															className="p-1 hover:bg-neutral-800 rounded text-slate-400 hover:text-white"
-															title="Next Month"
 														>
 															<ChevronRight className="w-4 h-4" />
 														</button>
@@ -1049,27 +1049,18 @@ export default function InstagramStudioPage() {
 													{/* Current Month Days */}
 													{Array.from({ length: new Date(calYear, calMonth + 1, 0).getDate() }).map((_, i) => {
 														const day = i + 1;
-														const thisDate = new Date(calYear, calMonth, day);
 														const todayObj = new Date();
-														todayObj.setHours(0, 0, 0, 0);
-														const isPast = thisDate < todayObj;
-														const isToday = new Date().getDate() === day && new Date().getMonth() === calMonth && new Date().getFullYear() === calYear;
+														const isToday = todayObj.getDate() === day && todayObj.getMonth() === calMonth && todayObj.getFullYear() === calYear;
 														const isSelected = selectedDate.getDate() === day && selectedDate.getMonth() === calMonth && selectedDate.getFullYear() === calYear;
 														return (
 															<button
 																key={`day-${day}`}
-																disabled={isPast}
-																onClick={(e) => {
-																	e.stopPropagation();
-																	if (!isPast) setSelectedDate(new Date(calYear, calMonth, day));
-																}}
+																onClick={(e) => { e.stopPropagation(); setSelectedDate(new Date(calYear, calMonth, day)); }}
 																className={`h-8 w-8 flex items-center justify-center rounded-full text-center font-black focus:outline-none transition-all text-[10px] ${
-																	isPast
-																		? 'text-neutral-600 cursor-not-allowed opacity-30 select-none'
-																		: isSelected
-																		? 'bg-pink-600 text-white border border-pink-400 shadow-md scale-105'
+																	isSelected
+																		? 'bg-pink-600 text-white border border-pink-400'
 																		: isToday
-																		? 'bg-pink-500/30 text-pink-300 font-black border border-pink-500/40'
+																		? 'bg-pink-500 text-white font-black'
 																		: 'text-slate-200 hover:bg-neutral-800'
 																}`}
 															>
@@ -1132,16 +1123,9 @@ export default function InstagramStudioPage() {
 															let hr = parseInt(timeHours || '13');
 															const mins = parseInt(timeMinutes || '0');
 															finalDate.setHours(hr, mins, 0, 0);
-
-															if (finalDate.getTime() <= Date.now() + 60 * 1000) {
-																showToast('⚠️ Please select a future date and time (at least 1 minute from now).');
-																return;
-															}
-
 															setCustomSchedDate(finalDate.toISOString());
 															setSchedOption('custom');
 															setIsSchedMenuOpen(false);
-															showToast(`📅 Scheduled for ${finalDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`);
 														}}
 														className="flex items-center space-x-1 px-3 py-1 bg-pink-600 hover:bg-pink-700 text-white font-extrabold rounded-lg transition-colors text-[11px]"
 													>
@@ -1213,7 +1197,7 @@ export default function InstagramStudioPage() {
 													<span className={`px-1 rounded text-[7px] uppercase tracking-wider font-extrabold border ${item.format === 'Reel' ? 'bg-amber-50 text-amber-600 border-amber-100' : item.format === 'Story' ? 'bg-pink-50 text-pink-600 border-pink-100' : 'bg-indigo-50 text-indigo-500 border-indigo-100'}`}>
 														{item.format}
 													</span>
-													<span>{item.scheduledAt || 'Sent'}</span>
+													<span>{item.scheduledAt || 'Just now'}</span>
 												</div>
 											</div>
 											
@@ -1222,16 +1206,20 @@ export default function InstagramStudioPage() {
 													href={item.url}
 													target="_blank"
 													rel="noopener noreferrer"
-													className="flex items-center justify-center p-1.5 rounded-lg bg-white border border-slate-200 hover:border-pink-500 text-pink-650 hover:text-pink-700 shadow-2xs hover:scale-105 active:scale-95 transition-all mr-2"
+													className="flex items-center justify-center p-1.5 rounded-lg bg-white border border-slate-200 hover:border-pink-500 text-pink-600 hover:text-pink-700 shadow-2xs hover:scale-105 active:scale-95 transition-all mr-2"
 													title="View Post"
 												>
 													<ExternalLink className="w-3.5 h-3.5" />
 												</a>
 											) : null}
 
-											<span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${item.status === 'sent' ? 'bg-emerald-100 text-emerald-700' : item.status === 'queued' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-650'}`}>
-												{item.status}
-											</span>
+											{item.status === 'sent' ? (
+												<span className="text-[8px] font-black uppercase text-emerald-600 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">sent</span>
+											) : item.status === 'failed' ? (
+												<span className="text-[8px] font-black uppercase text-red-600 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">failed</span>
+											) : (
+												<span className="text-[8px] font-black uppercase text-amber-600 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">queued</span>
+											)}
 										</div>
 									))}
 								</div>
